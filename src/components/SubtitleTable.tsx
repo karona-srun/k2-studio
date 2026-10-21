@@ -77,7 +77,7 @@ export default function SubtitleTable() {
               value=""
               disabled={isGeneratingAudio}
               onChange={(event) => setAllVoices(event.target.value as VoiceProfileId)}
-              className="bg-[var(--bg-base)] border border-[var(--border-light)] text-[var(--text-primary)] px-3 py-1 rounded outline-none focus:border-[var(--accent-primary)] disabled:opacity-50"
+              className="bg-[var(--bg-base)] border border-[var(--border-light)] text-[var(--text-primary)] px-3 py-1 rounded-[5px] outline-none focus:border-[var(--accent-primary)] disabled:opacity-50"
             >
               <option value="" disabled>Choose profile</option>
               {VOICE_PROFILES.map((profile) => (
@@ -180,7 +180,7 @@ export default function SubtitleTable() {
                           title={getVoiceProfile(segment.gender).description}
                           disabled={isGeneratingAudio}
                           onChange={(event) => updateSegment(segment.id, { gender: event.target.value as VoiceProfileId })}
-                          className="w-44 bg-[var(--bg-base)] border border-[var(--border-light)] text-[var(--text-primary)] text-xs rounded px-2 py-1 outline-none focus:border-[var(--accent-primary)]"
+                          className="w-44 bg-[var(--bg-base)] border border-[var(--border-light)] text-[var(--text-primary)] text-xs rounded-[5px] px-2 py-1 outline-none focus:border-[var(--accent-primary)]"
                         >
                           {VOICE_PROFILES.map((profile) => (
                             <option key={profile.id} value={profile.id}>{profile.label} · {profile.description}</option>
@@ -201,7 +201,7 @@ export default function SubtitleTable() {
                               } : {}),
                             });
                           }}
-                          className="bg-[var(--bg-base)] border border-[var(--border-light)] text-[var(--text-primary)] text-xs rounded px-2 py-1 outline-none focus:border-[var(--accent-primary)] tabular-nums"
+                          className="bg-[var(--bg-base)] border border-[var(--border-light)] text-[var(--text-primary)] text-xs rounded-[5px] px-2 py-1 outline-none focus:border-[var(--accent-primary)] tabular-nums"
                         >
                           {!VOICE_SPEEDS.includes(voiceSpeed) && <option value={voiceSpeed}>{Number(voiceSpeed.toFixed(3))}×</option>}
                           {VOICE_SPEEDS.map((speed) => <option key={speed} value={speed}>{speed.toFixed(1)}×</option>)}
@@ -219,7 +219,7 @@ export default function SubtitleTable() {
                         {segment.audioStatus === "ready" && (
                           <button
                             onClick={() => playSegment(segment)}
-                            className="p-1.5 rounded-md transition-colors bg-[var(--bg-hover)] text-[var(--accent-text)] hover:brightness-110 mx-auto block border border-[var(--border-light)]"
+                            className="p-1.5 rounded-[5px] transition-colors bg-[var(--bg-hover)] text-[var(--accent-text)] hover:brightness-110 mx-auto block border border-[var(--border-light)]"
                             title="Play generated Edge TTS"
                           >
                             <Play size={14} />

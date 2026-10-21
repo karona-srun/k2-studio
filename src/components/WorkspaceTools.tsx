@@ -146,19 +146,19 @@ export default function WorkspaceTools() {
                     event.target.value = "";
                   }}
                 />
-                {kind === "logo" ? <ImagePlus size={16} className="text-[var(--accent-text)]" /> : <PanelBottom size={16} className="text-[var(--accent-text)]" />}
-                <span className="flex flex-col gap-0.5"><span className="text-xs font-medium">{overlay ? `Replace ${label}` : `Add ${label}`}</span><span className="text-[10px] text-[var(--text-muted)]">Drag in preview</span></span>
+                {kind === "logo" ? <ImagePlus size={16} className="text-[var(--accent-text)]" /> : <PanelBottom size={18} className="text-[var(--accent-text)]" />}
+                <span className="flex flex-col gap-0.5"><span className="text-xs font-medium">{overlay ? `Replace ${label}` : `${label}`}</span></span>
               </label>
               {overlay && (
                 <div className="flex items-center gap-2 px-1 pt-2">
                   {overlay.mediaType === "video" ? (
-                    <video src={overlay.url} muted className="w-7 h-7 rounded object-contain bg-[var(--bg-hover)] shrink-0" />
+                    <video src={overlay.url} muted className="w-7 h-7 rounded-[5px] object-contain bg-[var(--bg-hover)] shrink-0" />
                   ) : (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={overlay.url} alt="" className="w-7 h-7 rounded object-contain bg-[var(--bg-hover)] shrink-0" />
+                    <img src={overlay.url} alt="" className="w-7 h-7 rounded-[5px] object-contain bg-[var(--bg-hover)] shrink-0" />
                   )}
                   <span title={overlay.file.name} className="text-[10px] text-[var(--text-secondary)] truncate flex-1">{overlay.file.name}</span>
-                  <button onClick={() => removeOverlay(kind)} aria-label={`Remove ${label.toLowerCase()}`} className="p-1 rounded text-[var(--text-muted)] hover:text-red-500"><X size={13} /></button>
+                  <button onClick={() => removeOverlay(kind)} aria-label={`Remove ${label.toLowerCase()}`} className="p-1 rounded-[5px] text-[var(--text-muted)] hover:text-red-500"><X size={13} /></button>
                 </div>
               )}
             </div>
@@ -175,7 +175,7 @@ export default function WorkspaceTools() {
           title={videoUrl ? "Add a draggable censor area" : "Load a video before adding a blur box"}
         >
           <span className="blur-box-icon"><ScanLine size={16} /></span>
-          <span>Add Blur Box <span className="text-[var(--text-muted)]">(Censor)</span></span>
+          <span>Blur Box <span className="text-[var(--text-muted)]">(Censor)</span></span>
           {blurBoxes.length > 0 && <span className="studio-badge ml-auto">{blurBoxes.length}</span>}
         </button>
         {blurBoxes.length > 0 && (

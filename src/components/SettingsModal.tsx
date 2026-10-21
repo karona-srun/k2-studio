@@ -6,9 +6,6 @@ import {
   X,
   Plus,
   Trash2,
-  Link2,
-  Facebook,
-  Youtube,
   Sparkles,
   Palette,
   FolderOpen,
@@ -21,6 +18,8 @@ import {
 import { useApp } from "@/context/AppContext";
 import { GEMINI_MODELS } from "@/lib/voices";
 import type { ThemeColors } from "@/lib/types";
+
+type SettingsPage = "transcription" | "api-keys" | "appearance" | "files";
 
 const COLOR_FIELDS: { key: keyof ThemeColors; label: string }[] = [
   { key: "bgBase", label: "Background" },
@@ -38,6 +37,7 @@ export default function SettingsModal() {
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [tempPathInput, setTempPathInput] = useState(settings.tempPath);
   const [exportPathInput, setExportPathInput] = useState(settings.exportPath);
+  const [activePage, setActivePage] = useState<SettingsPage>("transcription");
 
   useEffect(() => {
     if (settingsOpen) {
@@ -56,24 +56,55 @@ export default function SettingsModal() {
     }
   };
 
+  const menuItems = [
+    { id: "transcription" as const, label: "Transcription", description: "AI model", icon: Sparkles },
+    { id: "api-keys" as const, label: "API keys", description: `${settings.apiKeys.length} added`, icon: KeyRound },
+    { id: "appearance" as const, label: "Appearance", description: isDark ? "Dark theme" : "Light theme", icon: Palette },
+    { id: "files" as const, label: "Files", description: "Storage paths", icon: FolderOpen },
+  ];
+
   return (
     <div className="dialog-backdrop fixed inset-0 flex items-center justify-center z-50 modal-bg-enter">
       <div role="dialog" aria-modal="true" aria-labelledby="settings-title" className="studio-dialog settings-dialog bg-[var(--bg-panel)] border border-[var(--border-light)] flex flex-col overflow-hidden text-[var(--text-primary)] modal-enter">
-        <div className="dialog-heading shrink-0">
-          <div className="flex items-center gap-3">
-            <span className="dialog-heading-icon"><Settings size={20} /></span>
+        <div className="dialog-heading settings-dialog-heading shrink-0">
+          <div className="flex items-center gap-2.5">
+            <span className="dialog-heading-icon settings-heading-icon"><Settings size={17} /></span>
             <div>
-              <p className="section-eyebrow mb-1">Studio settings</p>
-              <h2 id="settings-title" className="text-lg font-semibold tracking-tight text-[var(--text-bright)]">Make the studio yours</h2>
-              <p className="text-xs text-[var(--text-secondary)] mt-1">Set up transcription, personalize the interface, and choose where files are saved.</p>
+              <h2 id="settings-title" className="text-sm font-semibold tracking-tight text-[var(--text-bright)]">Settings</h2>
+              <p className="text-[10px] text-[var(--text-muted)] mt-0.5">Manage your studio preferences</p>
             </div>
           </div>
-          <button onClick={() => setSettingsOpen(false)} className="studio-icon-button shrink-0" aria-label="Close settings"><X size={18} /></button>
+          <button onClick={() => setSettingsOpen(false)} className="studio-icon-button shrink-0" aria-label="Close settings"><X size={16} /></button>
         </div>
 
-        <div className="settings-body overflow-y-auto custom-scrollbar min-h-0">
-          <div className="settings-layout">
-            <div className="settings-column">
+        <div className="settings-shell min-h-0">
+          <nav className="settings-menu custom-scrollbar" aria-label="Settings sections" role="tablist">
+            {menuItems.map((item) => {
+              const Icon = item.icon;
+              const selected = activePage === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  aria-controls="settings-detail"
+                  className="settings-menu-item"
+                  data-active={selected}
+                  onClick={() => setActivePage(item.id)}
+                >
+                  <span className="settings-menu-icon"><Icon size={15} /></span>
+                  <span className="settings-menu-copy">
+                    <strong>{item.label}</strong>
+                    <small>{item.description}</small>
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div id="settings-detail" className="settings-detail overflow-y-auto custom-scrollbar" role="tabpanel">
+            {activePage === "transcription" && (
               <section className="settings-section settings-section-accent">
                 <div className="settings-section-heading">
                   <span className="settings-section-icon"><Sparkles /></span>
@@ -95,15 +126,16 @@ export default function SettingsModal() {
                   <p className="settings-help">This model handles transcription and translation.</p>
                 </div>
               </section>
+            )}
 
-              <section className="settings-section settings-section-grow">
+            {activePage === "api-keys" && (
+              <section className="settings-section">
                 <div className="settings-section-heading">
                   <span className="settings-section-icon"><KeyRound /></span>
                   <div>
                     <h3 className="settings-section-title">Gemini API keys</h3>
                     <p className="settings-section-copy">Add more than one key for automatic failover.</p>
                   </div>
-                  <span className="studio-badge ml-auto">{settings.apiKeys.length} added</span>
                 </div>
 
                 <div className="settings-field">
@@ -134,9 +166,9 @@ export default function SettingsModal() {
                 </div>
                 <p className="settings-help flex items-center gap-1.5"><ShieldCheck size={12} /> When a key reaches its limit, the next one is used automatically.</p>
               </section>
-            </div>
+            )}
 
-            <div className="settings-column">
+            {activePage === "appearance" && (
               <section className="settings-section">
                 <div className="settings-section-heading">
                   <span className="settings-section-icon"><Palette /></span>
@@ -162,7 +194,9 @@ export default function SettingsModal() {
                 </div>
                 <button onClick={resetTheme} className="settings-reset-button"><RotateCcw size={12} /> Restore default colors</button>
               </section>
+            )}
 
+            {activePage === "files" && (
               <section className="settings-section">
                 <div className="settings-section-heading">
                   <span className="settings-section-icon"><FolderOpen /></span>
@@ -183,7 +217,7 @@ export default function SettingsModal() {
                   <p className="settings-help">Leave blank to use your system&apos;s default folder.</p>
                 </div>
               </section>
-            </div>
+            )}
           </div>
         </div>
 
