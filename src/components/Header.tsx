@@ -9,7 +9,7 @@ export default function Header() {
   return (
     <header className="studio-header flex items-center justify-between bg-[var(--bg-panel)] border-b border-[var(--border-color)] z-10 shrink-0">
       <div className="flex items-center gap-3">
-        <div className="w-10 h-10 rounded-xl overflow-hidden flex items-center justify-center bg-[var(--bg-base)] border border-[var(--border-light)] shrink-0">
+        <div className="w-10 h-10 rounded-[5px] overflow-hidden flex items-center justify-center bg-[var(--bg-base)] border border-[var(--border-light)] shrink-0">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src="/logo.png"

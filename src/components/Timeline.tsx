@@ -226,7 +226,7 @@ export default function Timeline() {
       return mapSourceRangeToTimeline(segmentStart, segmentEnd, videoAds, videoDuration).map((visible, fragmentIndex) => (
         <div
           key={`${segment.id}-${fragmentIndex}`}
-          className={`track-block absolute rounded border text-[10px] text-white px-2 flex items-center overflow-hidden whitespace-nowrap font-khmer cursor-move select-none ${
+          className={`track-block absolute rounded-[5px] border text-[10px] text-white px-2 flex items-center overflow-hidden whitespace-nowrap font-khmer cursor-move select-none ${
             selected ? "bg-[var(--accent-primary)] border-white/60" : "bg-indigo-600/70 border-[var(--border-light)]"
           }`}
           style={{ left: `${(visible.start / timelineDuration) * 100}%`, width: `${Math.max(((visible.end - visible.start) / timelineDuration) * 100, 0.15)}%`, top: 4, bottom: 4 }}
@@ -254,7 +254,7 @@ export default function Timeline() {
       return mapSourceRangeToTimeline(segmentStart, segmentEnd, videoAds, videoDuration).map((visible, fragmentIndex) => (
         <div
           key={`audio-${segment.id}-${fragmentIndex}`}
-          className={`track-block absolute rounded border text-[10px] text-white px-2 flex items-center overflow-hidden whitespace-nowrap cursor-move select-none ${
+          className={`track-block absolute rounded-[5px] border text-[10px] text-white px-2 flex items-center overflow-hidden whitespace-nowrap cursor-move select-none ${
             segment.audioStatus === "generating"
               ? "bg-[var(--accent-primary)] bg-opacity-50 animate-pulse"
               : "bg-emerald-600/70 border-[var(--border-light)]"
@@ -304,7 +304,7 @@ export default function Timeline() {
                 max="2.5"
                 value={selectedSegments[0]?.speed || 1}
                 onChange={(event) => applySpeed(parseFloat(event.target.value))}
-                className="bg-[var(--bg-base)] border border-[var(--border-light)] text-[var(--text-primary)] px-2 py-0.5 rounded text-xs w-14 outline-none focus:border-[var(--accent-primary)] text-center"
+                className="bg-[var(--bg-base)] border border-[var(--border-light)] text-[var(--text-primary)] px-2 py-0.5 rounded-[5px] text-xs w-14 outline-none focus:border-[var(--accent-primary)] text-center"
               />
               <span className="text-[var(--text-muted)] font-mono">x</span>
               {selectedSegments.length > 1 && (
@@ -329,29 +329,29 @@ export default function Timeline() {
           <button
             onClick={() => videoAdInputRef.current?.click()}
             disabled={!videoUrl || isTranscribing}
-            className="px-3 py-1.5 rounded text-xs transition-colors shadow-lg flex items-center gap-2 disabled:opacity-50 text-white bg-emerald-600 hover:brightness-110"
+            className="px-3 py-1.5 rounded-[5px] text-xs transition-colors shadow-lg flex items-center gap-2 disabled:opacity-50 text-white bg-emerald-600 hover:brightness-110"
           >
-            <Clapperboard size={14} />Add Video Ad
+            <Clapperboard size={18} />Video Ads
           </button>
           <button
             onClick={() => (isTranscribing ? cancelTranscription() : void startTranscription())}
             disabled={!isTranscribing && !videoUrl}
-            className={`px-3 py-1.5 rounded text-xs transition-colors shadow-lg flex items-center gap-2 disabled:opacity-50 text-white ${
+            className={`px-3 py-1.5 rounded-[5px] text-xs transition-colors shadow-lg flex items-center gap-2 disabled:opacity-50 text-white ${
               isTranscribing ? "bg-red-600 hover:brightness-110" : "bg-emerald-600 hover:brightness-110"
             }`}
           >
-            {isTranscribing ? <Square size={14} className="fill-current" /> : <Sparkles size={14} />}
+            {isTranscribing ? <Square size={18} className="fill-current" /> : <Sparkles size={18} />}
             {isTranscribing ? "Stop Transcribing" : "Transcribe"}
           </button>
           <button
             onClick={() => (isGeneratingAudio ? stopAudioGeneration() : void generateSelectedAudio())}
             disabled={!isGeneratingAudio && selectedSegments.length === 0}
-            className={`px-3 py-1.5 rounded text-xs transition-colors shadow-lg flex items-center gap-2 disabled:opacity-50 text-white ${
+            className={`px-3 py-1.5 rounded-[5px] text-xs transition-colors shadow-lg flex items-center gap-2 disabled:opacity-50 text-white ${
               isGeneratingAudio ? "bg-red-600 hover:brightness-110" : "bg-[var(--accent-primary)] hover:brightness-110"
             }`}
           >
-            {isGeneratingAudio ? <Square size={14} className="fill-current" /> : <Play size={14} />}
-            {isGeneratingAudio ? "Stop Generation" : "Generate Selected Audio"}
+            {isGeneratingAudio ? <Square size={18} className="fill-current" /> : <Play size={18} />}
+            {isGeneratingAudio ? "Stop Generation" : "Generate Audio"}
           </button>
         </div>
       </div>
@@ -380,16 +380,16 @@ export default function Timeline() {
           <div className="pt-8 px-2 pb-4 flex flex-col gap-2 relative z-20 min-h-full">
             {videoUrl && (
               <div
-                className="bg-[var(--bg-panel)] rounded border border-[var(--border-color)] flex items-center relative group shrink-0"
+                className="bg-[var(--bg-panel)] rounded-[5px] border border-[var(--border-color)] flex items-center relative group shrink-0"
                 style={{ height: heights.v1 }}
               >
-                <div className="absolute left-2 text-[10px] text-[var(--text-secondary)] font-medium z-30 bg-[var(--bg-base)] px-1 rounded shadow-md flex items-center gap-1">
+                <div className="absolute left-2 text-[10px] text-[var(--text-secondary)] font-medium z-30 bg-[var(--bg-base)] px-1 rounded-[5px] shadow-md flex items-center gap-1">
                   V1 <Video size={10} />
                 </div>
                 {mainVideoSlices.map((slice, index) => (
                   <div
                     key={`${slice.start}-${slice.end}`}
-                    className="track-block absolute rounded border border-sky-400/40 bg-sky-700/65 text-[10px] text-white px-2 flex items-center overflow-hidden whitespace-nowrap select-none"
+                    className="track-block absolute rounded-[5px] border border-sky-400/40 bg-sky-700/65 text-[10px] text-white px-2 flex items-center overflow-hidden whitespace-nowrap select-none"
                     style={{
                       left: `${(slice.start / timelineDuration) * 100}%`,
                       width: `${((slice.end - slice.start) / timelineDuration) * 100}%`,
@@ -410,10 +410,10 @@ export default function Timeline() {
 
             {videoAds.length > 0 && (
               <div
-                className="bg-[var(--bg-panel)] rounded border border-[var(--border-color)] flex items-center relative group shrink-0"
+                className="bg-[var(--bg-panel)] rounded-[5px] border border-[var(--border-color)] flex items-center relative group shrink-0"
                 style={{ height: heights.v2 }}
               >
-                <div className="absolute left-2 text-[10px] text-[var(--text-secondary)] font-medium z-30 bg-[var(--bg-base)] px-1 rounded shadow-md flex items-center gap-1">
+                <div className="absolute left-2 text-[10px] text-[var(--text-secondary)] font-medium z-30 bg-[var(--bg-base)] px-1 rounded-[5px] shadow-md flex items-center gap-1">
                   V2 Ads
                   <button
                     onClick={(event) => {
@@ -429,7 +429,7 @@ export default function Timeline() {
                 {timelineDuration > 0 && placedVideoAds.map((videoAd) => (
                     <div
                       key={videoAd.id}
-                      className="track-block absolute rounded border text-[10px] text-white px-2 flex items-center gap-1.5 overflow-hidden whitespace-nowrap bg-orange-600/80 border-orange-300/50 cursor-move select-none"
+                      className="track-block absolute rounded-[5px] border text-[10px] text-white px-2 flex items-center gap-1.5 overflow-hidden whitespace-nowrap bg-orange-600/80 border-orange-300/50 cursor-move select-none"
                       style={{
                         left: `${(videoAd.timelineStart / timelineDuration) * 100}%`,
                         width: `${Math.max((videoAd.duration / timelineDuration) * 100, 0.5)}%`,
@@ -443,7 +443,7 @@ export default function Timeline() {
                       <span className="truncate pr-6">{videoAd.name}</span>
                       <button
                         type="button"
-                        className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center rounded bg-black/35 text-white/80 hover:bg-red-600 hover:text-white z-40"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center rounded-[5px] bg-black/35 text-white/80 hover:bg-red-600 hover:text-white z-40"
                         aria-label={`Remove ${videoAd.name}`}
                         title="Remove video ad"
                         onMouseDown={(event) => event.stopPropagation()}
@@ -468,10 +468,10 @@ export default function Timeline() {
             )}
 
             <div
-              className="bg-[var(--bg-panel)] rounded border border-[var(--border-color)] flex items-center relative group shrink-0"
+              className="bg-[var(--bg-panel)] rounded-[5px] border border-[var(--border-color)] flex items-center relative group shrink-0"
               style={{ height: heights.t1 }}
             >
-              <div className="absolute left-2 text-[10px] text-[var(--text-secondary)] font-medium z-30 bg-[var(--bg-base)] px-1 rounded shadow-md flex items-center gap-1">
+              <div className="absolute left-2 text-[10px] text-[var(--text-secondary)] font-medium z-30 bg-[var(--bg-base)] px-1 rounded-[5px] shadow-md flex items-center gap-1">
                 T1
                 <button
                   onClick={(event) => {
@@ -495,10 +495,10 @@ export default function Timeline() {
             </div>
 
             <div
-              className="bg-[var(--bg-panel)] rounded border border-[var(--border-color)] flex items-center relative group shrink-0"
+              className="bg-[var(--bg-panel)] rounded-[5px] border border-[var(--border-color)] flex items-center relative group shrink-0"
               style={{ height: heights.a1 }}
             >
-              <div className="absolute left-2 text-[10px] text-[var(--text-secondary)] font-medium z-30 bg-[var(--bg-base)] px-1 rounded shadow-md flex items-center gap-1">
+              <div className="absolute left-2 text-[10px] text-[var(--text-secondary)] font-medium z-30 bg-[var(--bg-base)] px-1 rounded-[5px] shadow-md flex items-center gap-1">
                 A1
                 <button
                   onClick={(event) => {
@@ -531,10 +531,10 @@ export default function Timeline() {
 
             {bgm.src && (
               <div
-                className="bg-[var(--bg-panel)] rounded border border-[var(--border-color)] flex items-center relative group shrink-0"
+                className="bg-[var(--bg-panel)] rounded-[5px] border border-[var(--border-color)] flex items-center relative group shrink-0"
                 style={{ height: heights.a2 }}
               >
-                <div className="absolute left-2 text-[10px] text-[var(--text-secondary)] font-medium z-30 bg-[var(--bg-base)] px-1 rounded shadow-md flex items-center gap-1">
+                <div className="absolute left-2 text-[10px] text-[var(--text-secondary)] font-medium z-30 bg-[var(--bg-base)] px-1 rounded-[5px] shadow-md flex items-center gap-1">
                   A2
                   <button
                     onClick={(event) => {
@@ -559,7 +559,7 @@ export default function Timeline() {
                 </div>
                 {timelineDuration > 0 && (
                   <div
-                    className="track-block absolute rounded border text-[10px] text-white px-2 flex items-center overflow-hidden whitespace-nowrap bg-purple-600/70 border-[var(--border-light)] cursor-move select-none"
+                    className="track-block absolute rounded-[5px] border text-[10px] text-white px-2 flex items-center overflow-hidden whitespace-nowrap bg-purple-600/70 border-[var(--border-light)] cursor-move select-none"
                     style={{
                       left: `${(bgm.start / timelineDuration) * 100}%`,
                       width: `${Math.max(((bgm.duration || timelineDuration - bgm.start) / timelineDuration) * 100, 1)}%`,

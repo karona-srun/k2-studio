@@ -36,11 +36,10 @@ export default function RenderModal() {
     <div className="dialog-backdrop fixed inset-0 flex items-center justify-center z-50 modal-bg-enter">
       <div role="dialog" aria-modal="true" aria-labelledby="render-title" className="studio-dialog render-dialog bg-[var(--bg-panel)] border border-[var(--border-light)] flex flex-col overflow-hidden text-[var(--text-primary)] modal-enter">
         <div className="dialog-heading render-heading shrink-0">
-          <div className="flex items-center gap-3">
-            <span className="dialog-heading-icon"><Film size={20} /></span>
+          <div className="flex items-center gap-2.5">
+            <span className="dialog-heading-icon render-heading-icon"><Film size={16} /></span>
             <div className="min-w-0">
-              <span className="render-eyebrow">Final step</span>
-              <h2 id="render-title" className="text-[var(--text-bright)] font-semibold">Export your video</h2>
+              <h2 id="render-title" className="text-sm text-[var(--text-bright)] font-semibold">Export video</h2>
               <p className="render-heading-copy">Package your edit into a finished MP4 file.</p>
             </div>
           </div>
@@ -50,7 +49,7 @@ export default function RenderModal() {
               className="studio-icon-button"
               aria-label="Close export dialog"
             >
-              <X size={20} />
+              <X size={16} />
             </button>
           )}
         </div>
@@ -59,7 +58,7 @@ export default function RenderModal() {
           {render.success ? (
             <div className="render-success">
               <div className="render-success-icon">
-                <CheckCircle2 size={34} />
+                <CheckCircle2 size={27} />
               </div>
               <div className="text-center">
                 <p className="render-success-title">Your video is ready</p>
@@ -159,34 +158,36 @@ export default function RenderModal() {
           )}
         </div>
 
-        <div className="dialog-footer render-footer shrink-0 !justify-end">
-          {!render.isRendering && !render.success && (
-            <>
+        {!render.isRendering && (
+          <div className="dialog-footer render-footer shrink-0 !justify-end">
+            {!render.success && (
+              <>
+                <button
+                  onClick={closeRenderModal}
+                  className="studio-button"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => void startRender()}
+                  disabled={!render.title.trim()}
+                  className="studio-button studio-button-primary disabled:opacity-50"
+                >
+                  <FileOutput size={16} />
+                  Export video
+                </button>
+              </>
+            )}
+            {render.success && (
               <button
                 onClick={closeRenderModal}
                 className="studio-button"
               >
-                Cancel
+                Close
               </button>
-              <button
-                onClick={() => void startRender()}
-                disabled={!render.title.trim()}
-                className="studio-button studio-button-primary disabled:opacity-50"
-              >
-                <FileOutput size={16} />
-                Export video
-              </button>
-            </>
-          )}
-          {render.success && (
-            <button
-              onClick={closeRenderModal}
-              className="studio-button"
-            >
-              Close
-            </button>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

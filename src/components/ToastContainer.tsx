@@ -21,7 +21,7 @@ export default function ToastContainer() {
         return (
           <div
             key={toast.id}
-            className={`toast-enter flex items-start gap-3 min-w-[300px] max-w-sm p-4 rounded-xl border ${style.border} bg-[var(--bg-panel)] shadow-2xl`}
+            className={`toast-enter flex items-start gap-3 min-w-[300px] max-w-sm p-4 rounded-[5px] border ${style.border} bg-[var(--bg-panel)] shadow-2xl`}
           >
             <span className={style.text}>{style.icon}</span>
             <span className="text-sm text-[var(--text-primary)]">{toast.message}</span>

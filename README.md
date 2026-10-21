@@ -71,13 +71,29 @@ npm start            # run packaged-style (serves out/ via Express on :3001)
 
 ---
 
-## Distributable (Windows Portable / NSIS)
+## Desktop Installers
+
+Build the installer for the current operating system:
 
 ```bash
 npm run dist
 ```
 
-Output appears in `release/`. The `extraResources` config copies the sibling `tools/` folder into the package so ffmpeg / python are available at runtime.
+Or build a specific installer:
+
+```bash
+npm run dist:win # Windows NSIS setup .exe
+npm run dist:mac # macOS .dmg installer and .zip archive
+```
+
+Output appears in `release/` and includes the operating system and CPU architecture in the filename. Build the Windows installer on Windows and the macOS installer on macOS; macOS code signing/notarization requires an Apple Developer certificate and credentials.
+
+The `extraResources` config copies the sibling `tools/` folder into the installed app so FFmpeg and Python are available at runtime. Before building, place platform-compatible tools there:
+
+- Windows: `ffmpeg.exe`, `ffprobe.exe`, and `python/python.exe`
+- macOS: `ffmpeg`, `ffprobe`, and optionally `python/python`
+
+The Python helper script used by TTS is included automatically. If the sibling `tools/` folder is unavailable, remove that `extraResources` entry and ensure FFmpeg, FFprobe, Python 3, and `edge-tts` are installed on the target computer.
 
 ---
 

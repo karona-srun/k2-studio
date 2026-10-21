@@ -24,6 +24,7 @@ export default function VideoPreview() {
     setSegments,
     logo,
     banner,
+    removeOverlay,
     updateOverlayPlacement,
     blurBoxes,
     updateBlurBox,
@@ -357,7 +358,7 @@ export default function VideoPreview() {
         </h2>
       </div>
 
-      <div ref={canvasRef} className="preview-canvas relative bg-black rounded-xl overflow-hidden border border-[var(--border-color)] flex items-center justify-center group">
+      <div ref={canvasRef} className="preview-canvas relative bg-black rounded-[5px] overflow-hidden border border-[var(--border-color)] flex items-center justify-center group">
         {videoUrl ? (
           <>
             <video
@@ -470,7 +471,19 @@ export default function VideoPreview() {
                       // eslint-disable-next-line @next/next/no-img-element
                       <img src={overlay.url} alt={`${kind} overlay`} draggable={false} />
                     )}
-                    <span className="preview-overlay-label">{kind}</span>
+                    <button
+                      type="button"
+                      className="preview-overlay-close"
+                      onMouseDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        removeOverlay(kind);
+                      }}
+                      aria-label={`Close ${kind} preview`}
+                      title={`Close ${kind} preview`}
+                    >
+                      <X size={11} />
+                    </button>
                     <span
                       className="preview-overlay-resize"
                       onMouseDown={(event) => beginOverlayDrag(event, kind, "resize")}
@@ -492,7 +505,7 @@ export default function VideoPreview() {
                 <button
                   onClick={togglePlay}
                   aria-label="Play video"
-                  className="pointer-events-auto p-4 bg-[var(--accent-primary)] bg-opacity-90 rounded-full text-white hover:brightness-110 hover:scale-105 transition-all shadow-xl"
+                  className="pointer-events-auto p-4 bg-[var(--accent-primary)] bg-opacity-90 rounded-[5px] text-white hover:brightness-110 hover:scale-105 transition-all shadow-xl"
                 >
                   <Play size={32} className="ml-1" />
                 </button>
@@ -513,17 +526,17 @@ export default function VideoPreview() {
         )}
       </div>
 
-      <div className="bg-[var(--bg-base)] p-2 rounded-xl border border-[var(--border-color)] shadow-inner flex flex-col gap-2">
+      <div className="bg-[var(--bg-base)] p-2 rounded-[5px] border border-[var(--border-color)] shadow-inner flex flex-col gap-1">
         <div className="flex justify-between items-center text-xs font-mono text-[var(--text-secondary)]">
           <span className="text-[var(--accent-text)] font-medium">{secondsToClock(currentTime)}</span>
           <span>{secondsToClock(timelineDuration)}</span>
         </div>
         <div
-          className="w-full h-1.5 bg-[var(--bg-hover)] rounded-full overflow cursor-pointer"
+          className="w-full h-1.5 bg-[var(--bg-hover)] rounded-[5px] overflow cursor-pointer"
           onClick={seek}
         >
           <div
-            className="h-full bg-[var(--accent-primary)] rounded-full transition-all duration-75"
+            className="h-full bg-[var(--accent-primary)] rounded-[5px] transition-all duration-75"
             style={{ width: timelineDuration > 0 ? `${(currentTime / timelineDuration) * 100}%` : "0%" }}
           />
         </div>
@@ -533,7 +546,7 @@ export default function VideoPreview() {
               onClick={togglePlay}
               aria-label={isPlaying ? "Pause video" : "Play video"}
               disabled={!videoUrl}
-              className="p-2 rounded-lg bg-[var(--bg-hover)] hover:brightness-110 text-[var(--text-primary)] transition-colors disabled:opacity-50"
+              className="p-2 rounded-[5px] bg-[var(--bg-hover)] hover:brightness-110 text-[var(--text-primary)] transition-colors disabled:opacity-50"
             >
               {isPlaying ? <Pause size={18} /> : <Play size={18} />}
             </button>
@@ -541,7 +554,7 @@ export default function VideoPreview() {
               onClick={restart}
               aria-label="Restart video"
               disabled={!videoUrl}
-              className="p-2 rounded-lg bg-[var(--bg-hover)] hover:brightness-110 text-red-500 transition-colors disabled:opacity-50"
+              className="p-2 rounded-[5px] bg-[var(--bg-hover)] hover:brightness-110 text-red-500 transition-colors disabled:opacity-50"
             >
               <SkipBack size={18} />
             </button>
@@ -550,7 +563,7 @@ export default function VideoPreview() {
             <button
               onClick={toggleShowSubtitles}
               disabled={!videoUrl}
-              className={`p-2 rounded-lg transition-colors disabled:opacity-50 ${
+              className={`p-2 rounded-[5px] transition-colors disabled:opacity-50 ${
                 showSubtitles
                   ? "text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
                   : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
@@ -568,13 +581,13 @@ export default function VideoPreview() {
                 step="0.05"
                 value={isOriginalAudioMuted ? 0 : volume}
                 onChange={(event) => setVolume(parseFloat(event.target.value))}
-                className="w-16 h-1 bg-[var(--border-light)] rounded-lg appearance-none cursor-pointer opacity-50 group-hover:opacity-100 transition-opacity"
+                className="w-16 h-1 bg-[var(--border-light)] rounded-[5px] appearance-none cursor-pointer opacity-50 group-hover:opacity-100 transition-opacity"
               />
               <button
                 onClick={() => setVolume((prev) => (prev === 0 ? 1 : 0))}
                 aria-label={volume === 0 ? "Unmute preview" : "Mute preview"}
                 disabled={!videoUrl}
-                className="p-2 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] transition-colors disabled:opacity-50"
+                className="p-2 rounded-[5px] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] transition-colors disabled:opacity-50"
               >
                 {volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
               </button>
