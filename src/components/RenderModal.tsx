@@ -8,6 +8,7 @@ import {
   FolderOpen,
   LoaderCircle,
   Mic2,
+  MicOff,
   Music2,
   X,
 } from "lucide-react";
@@ -19,6 +20,8 @@ export default function RenderModal() {
     segments,
     bgm,
     exportPath,
+    isVocalReductionEnabled,
+    vocalReductionStrength,
     closeRenderModal,
     setRenderTitle,
     startRender,
@@ -94,6 +97,10 @@ export default function RenderModal() {
                 <div className="render-summary-item">
                   <span><Music2 size={15} /></span>
                   <div><small>Soundtrack</small><strong>{bgm.file ? "Included" : "None"}</strong></div>
+                </div>
+                <div className="render-summary-item">
+                  <span><MicOff size={15} /></span>
+                  <div><small>Vocal reduction</small><strong>{isVocalReductionEnabled ? `${Math.round(vocalReductionStrength * 100)}%` : "Off"}</strong></div>
                 </div>
               </div>
 

@@ -20,6 +20,7 @@ import type {
   RenderPayload,
   SubtitleSegment,
   ThemeColors,
+  ThemeMode,
   ToastMessage,
   ToastType,
   VideoAd,
@@ -31,6 +32,7 @@ import {
   DEFAULT_THEME_DARK,
   DEFAULT_THEME_LIGHT,
   loadSettings,
+  loadAppearance,
   loadTheme,
   resetTheme as persistResetTheme,
   saveApiKeys,
@@ -39,13 +41,16 @@ import {
   saveTempPath,
   saveTheme,
   saveThemeMode,
+  saveGlassBlur,
+  saveReduceMotion,
 } from "@/lib/storage";
 import { fetchAudioDuration, generateAudio, mediaUrl, openFolder, renderVideo } from "@/lib/api";
-import { transcribeVideo, TranscriptionCancelled } from "@/lib/gemini";
+import { analyzeVideoVocals, transcribeVideo, TranscriptionCancelled, type VocalAnalysis } from "@/lib/gemini";
 import { parseTimeToSeconds, clampSeconds } from "@/lib/time";
 import {
   getTimelineDuration,
   mapSourceRangeToTimeline,
+  placeVideoAds,
   sourceTimeToTimelineTime,
   timelineTimeToSourceTime,
 } from "@/lib/video-ads";
@@ -63,13 +68,24 @@ export interface RenderState {
   downloadUrl: string | null;
 }
 
+export interface OperationProgress {
+  completed: number;
+  total: number;
+}
+
 interface AppContextValue {
   // theme
   isDark: boolean;
+  themeMode: ThemeMode;
   theme: ThemeColors;
   toggleMode: () => void;
+  setThemeMode: (mode: ThemeMode) => void;
   updateThemeColor: (key: keyof ThemeColors, value: string) => void;
   resetTheme: () => void;
+  glassBlur: number;
+  setGlassBlur: (value: number) => void;
+  reduceMotion: boolean;
+  setReduceMotion: (value: boolean) => void;
 
   // settings
   settings: AppSettings;
@@ -87,12 +103,14 @@ interface AppContextValue {
   timelineDuration: number;
   setVideoDuration: (duration: number) => void;
   loadVideo: (file: File) => void;
+  loadVideos: (files: File[]) => Promise<void>;
   bgm: BgmTrack;
   loadBgm: (file: File) => void;
   removeBgm: () => void;
   updateBgm: (patch: Partial<BgmTrack>) => void;
   videoAds: VideoAd[];
   loadVideoAd: (file: File, start?: number) => Promise<void>;
+  loadVideoAds: (files: File[], start?: number) => Promise<void>;
   updateVideoAd: (id: string, patch: Partial<Pick<VideoAd, "start" | "duration">>) => void;
   removeVideoAd: (id: string) => void;
   clearVideoAds: () => void;
@@ -108,6 +126,13 @@ interface AppContextValue {
   clearBlurBoxes: () => void;
   isOriginalAudioMuted: boolean;
   toggleOriginalAudio: () => void;
+  isVocalReductionEnabled: boolean;
+  vocalReductionStrength: number;
+  setVocalReductionStrength: (strength: number) => void;
+  isAnalyzingVocals: boolean;
+  vocalAnalysis: VocalAnalysis | null;
+  analyzeVocals: () => Promise<void>;
+  toggleVocalReduction: () => void;
   showSubtitles: boolean;
   toggleShowSubtitles: () => void;
   subtitleSize: number;
@@ -131,11 +156,13 @@ interface AppContextValue {
 
   // transcription
   isTranscribing: boolean;
+  transcriptionProgress: OperationProgress;
   startTranscription: () => Promise<void>;
   cancelTranscription: () => void;
 
   // audio generation
   isGeneratingAudio: boolean;
+  audioGenerationProgress: OperationProgress;
   generateSelectedAudio: () => Promise<void>;
   stopAudioGeneration: () => void;
   playSegment: (segment: SubtitleSegment) => void;
@@ -176,12 +203,39 @@ function uid(): string {
   return Math.random().toString(36).substring(2, 10);
 }
 
+function isVideoFile(file: File): boolean {
+  return file.type.startsWith("video/") || /\.(mp4|m4v|mov|webm|avi|mkv)$/i.test(file.name);
+}
+
+async function prepareVideo(file: File): Promise<{ file: File; url: string; duration: number }> {
+  if (!isVideoFile(file)) throw new Error("Invalid video file");
+  const url = URL.createObjectURL(file);
+  try {
+    const duration = await new Promise<number>((resolve, reject) => {
+      const video = document.createElement("video");
+      video.preload = "metadata";
+      video.onloadedmetadata = () => resolve(video.duration);
+      video.onerror = () => reject(new Error("Invalid video"));
+      video.src = url;
+    });
+    if (!Number.isFinite(duration) || duration <= 0) throw new Error("Invalid duration");
+    return { file, url, duration };
+  } catch (error) {
+    URL.revokeObjectURL(url);
+    throw error;
+  }
+}
+
 export function AppProvider({ children }: { children: ReactNode }) {
   // Keep the server render and the client's first render identical. Persisted
   // browser preferences are applied after hydration in the effect below.
-  const [isDark, setIsDark] = useState(true);
+  const [themeMode, setThemeModeState] = useState<ThemeMode>("dark");
+  const [systemIsDark, setSystemIsDark] = useState(true);
   const [darkTheme, setDarkTheme] = useState<ThemeColors>(DEFAULT_THEME_DARK);
   const [lightTheme, setLightTheme] = useState<ThemeColors>(DEFAULT_THEME_LIGHT);
+  const [glassBlur, setGlassBlurState] = useState(8);
+  const [reduceMotion, setReduceMotionState] = useState(false);
+  const isDark = themeMode === "system" ? systemIsDark : themeMode === "dark";
   const theme = isDark ? darkTheme : lightTheme;
 
   const [settings, setSettings] = useState<AppSettings>(() => ({
@@ -219,6 +273,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     overlayRequests.current.banner++;
   }, []);
   const [isOriginalAudioMuted, setIsOriginalAudioMuted] = useState(false);
+  const [isVocalReductionEnabled, setIsVocalReductionEnabled] = useState(false);
+  const [vocalReductionStrength, setVocalReductionStrengthState] = useState(0.85);
+  const [isAnalyzingVocals, setIsAnalyzingVocals] = useState(false);
+  const [vocalAnalysis, setVocalAnalysis] = useState<VocalAnalysis | null>(null);
   const [showSubtitles, setShowSubtitles] = useState(true);
   const [subtitleSize, setSubtitleSizeState] = useState(12);
   const [blurBoxes, setBlurBoxes] = useState<BlurBox[]>([]);
@@ -229,6 +287,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [isGeneratingAudio, setIsGeneratingAudio] = useState(false);
+  const [transcriptionProgress, setTranscriptionProgress] = useState<OperationProgress>({ completed: 0, total: 0 });
+  const [audioGenerationProgress, setAudioGenerationProgress] = useState<OperationProgress>({ completed: 0, total: 0 });
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -244,7 +304,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   });
 
   const transcribeController = useRef<AbortController | null>(null);
+  const vocalAnalysisController = useRef<AbortController | null>(null);
   const stopFlag = useRef(false);
+  const generationActiveRef = useRef(false);
   const audioCache = useRef<Record<string, HTMLAudioElement>>({});
   const toastTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
 
@@ -252,11 +314,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const storedTheme = loadTheme();
     const storedSettings = loadSettings();
 
-    setIsDark(storedTheme.isDark);
+    const storedAppearance = loadAppearance();
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+
+    setThemeModeState(storedTheme.mode);
+    setSystemIsDark(media.matches);
     setDarkTheme(storedTheme.dark);
     setLightTheme(storedTheme.light);
+    setGlassBlurState(storedAppearance.glassBlur);
+    setReduceMotionState(storedAppearance.reduceMotion);
     setSettings(storedSettings);
     setExportPathState(storedSettings.exportPath);
+
+    const syncSystemTheme = (event: MediaQueryListEvent) => setSystemIsDark(event.matches);
+    media.addEventListener("change", syncSystemTheme);
+    return () => media.removeEventListener("change", syncSystemTheme);
   }, []);
 
   const pushToast = useCallback((message: string, type: ToastType = "error") => {
@@ -270,11 +342,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ------------------------------------------------------------------ theme
   const toggleMode = useCallback(() => {
-    setIsDark((prev) => {
-      const next = !prev;
-      saveThemeMode(next);
-      return next;
-    });
+    const next: ThemeMode = isDark ? "light" : "dark";
+    saveThemeMode(next);
+    setThemeModeState(next);
+  }, [isDark]);
+
+  const setThemeMode = useCallback((mode: ThemeMode) => {
+    saveThemeMode(mode);
+    setThemeModeState(mode);
+  }, []);
+
+  const setGlassBlur = useCallback((value: number) => {
+    const next = Math.min(24, Math.max(0, value));
+    saveGlassBlur(next);
+    setGlassBlurState(next);
+  }, []);
+
+  const setReduceMotion = useCallback((value: boolean) => {
+    saveReduceMotion(value);
+    setReduceMotionState(value);
   }, []);
 
   const updateThemeColor = useCallback(
@@ -460,12 +546,61 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return URL.createObjectURL(file);
       });
       setVideoDuration(0);
+      setVideoAds((prev) => prev.filter((video) => video.track === "ad"));
+      setSegmentsState([]);
+      setSelectionState([]);
     },
     [],
   );
 
+  const loadVideos = useCallback(async (files: File[]) => {
+    if (files.length === 0) return;
+    if (files.length === 1) {
+      loadVideo(files[0]);
+      return;
+    }
+
+    const results = await Promise.allSettled(files.map(prepareVideo));
+    const main = results[0];
+    if (main.status === "rejected") {
+      for (const result of results.slice(1)) {
+        if (result.status === "fulfilled") URL.revokeObjectURL(result.value.url);
+      }
+      pushToast("Could not read the first video. Choose another video file.", "error");
+      return;
+    }
+
+    setVideoFile(main.value.file);
+    setVideoUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return main.value.url;
+    });
+    setVideoDuration(main.value.duration);
+    setSegmentsState([]);
+    setSelectionState([]);
+
+    const additionalVideos = results.slice(1).flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+    setVideoAds((prev) => [
+      ...prev.filter((video) => video.track === "ad"),
+      ...additionalVideos.map(({ file, url, duration }) => ({
+        id: uid(),
+        file,
+        url,
+        name: file.name,
+        track: "main" as const,
+        start: main.value.duration,
+        duration,
+        sourceDuration: duration,
+      })),
+    ]);
+
+    const failedCount = results.length - 1 - additionalVideos.length;
+    if (failedCount > 0) pushToast(`${failedCount} video${failedCount === 1 ? "" : "s"} could not be loaded.`, "warning");
+    pushToast(`Loaded ${1 + additionalVideos.length} video${additionalVideos.length === 0 ? "" : "s"}.`, "success");
+  }, [loadVideo, pushToast]);
+
   const loadVideoAd = useCallback(async (file: File, start = 0) => {
-    if (!file.type.startsWith("video/") && !/\.(mp4|m4v|mov|webm|avi|mkv)$/i.test(file.name)) {
+    if (!isVideoFile(file)) {
       pushToast("Choose a valid video file for the ad track.", "error");
       return;
     }
@@ -485,6 +620,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         file,
         url,
         name: file.name,
+        track: "ad",
         start: safeStart,
         duration,
         sourceDuration: duration,
@@ -495,20 +631,57 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [pushToast, videoAds, videoDuration]);
 
+  const loadVideoAds = useCallback(async (files: File[], start = 0) => {
+    if (files.length === 0) return;
+    const results = await Promise.allSettled(files.map(prepareVideo));
+    const videos = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+    if (videos.length > 0) {
+      const safeStart = timelineTimeToSourceTime(start, videoAds, videoDuration);
+      setVideoAds((prev) => [
+        ...prev,
+        ...videos.map(({ file, url, duration }) => ({
+          id: uid(),
+          file,
+          url,
+          name: file.name,
+          track: "ad" as const,
+          start: safeStart,
+          duration,
+          sourceDuration: duration,
+        })),
+      ]);
+    }
+    const failedCount = results.length - videos.length;
+    if (failedCount > 0) pushToast(`${failedCount} video${failedCount === 1 ? "" : "s"} could not be loaded.`, "warning");
+  }, [pushToast, videoAds, videoDuration]);
+
   const updateVideoAd = useCallback((id: string, patch: Partial<Pick<VideoAd, "start" | "duration">>) => {
     setVideoAds((prev) => prev.map((ad) => ad.id === id ? { ...ad, ...patch } : ad));
   }, []);
 
   const removeVideoAd = useCallback((id: string) => {
     setVideoAds((prev) => prev.filter((ad) => ad.id !== id));
+    setSegmentsState((prev) => prev.filter((segment) => segment.sourceVideoId !== id));
+    setSelectionState((prev) => prev.filter((item) => !segments.some(
+      (segment) => segment.sourceVideoId === id && (item === `text-${segment.id}` || item === `audio-${segment.id}`),
+    )));
+  }, [segments]);
+  const clearVideoAds = useCallback(() => {
+    setVideoAds((prev) => prev.filter((video) => video.track === "main"));
   }, []);
-  const clearVideoAds = useCallback(() => setVideoAds([]), []);
 
   const loadBgm = useCallback((file: File) => {
+    const isAudio = file.type.startsWith("audio/") || /\.(mp3|wav|m4a|aac|flac|ogg|opus)$/i.test(file.name);
+    const isVideo = isVideoFile(file);
+    if (!isAudio && !isVideo) {
+      pushToast("Choose an audio file or a video containing the background music.", "error");
+      return;
+    }
+    const url = URL.createObjectURL(file);
     setBgm((prev) => {
       if (prev.src?.startsWith("blob:")) URL.revokeObjectURL(prev.src);
       return {
-        src: URL.createObjectURL(file),
+        src: url,
         file,
         name: file.name,
         start: 0,
@@ -519,7 +692,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
         fadeOut: 0,
       };
     });
-  }, []);
+
+    const media = document.createElement(isVideo ? "video" : "audio");
+    media.preload = "metadata";
+    media.onloadedmetadata = () => {
+      const duration = Number.isFinite(media.duration) ? media.duration : 0;
+      setBgm((prev) => prev.src === url ? { ...prev, duration } : prev);
+      media.removeAttribute("src");
+      media.load();
+    };
+    media.onerror = () => {
+      setBgm((prev) => prev.src === url ? { ...DEFAULT_BGM } : prev);
+      URL.revokeObjectURL(url);
+      pushToast("Could not read the selected BGM media file.", "error");
+    };
+    media.src = url;
+  }, [pushToast]);
 
   const removeBgm = useCallback(() => {
     setBgm((prev) => {
@@ -533,6 +721,49 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const toggleOriginalAudio = useCallback(() => setIsOriginalAudioMuted((prev) => !prev), []);
+  const setVocalReductionStrength = useCallback((strength: number) => {
+    setVocalReductionStrengthState(Math.max(0, Math.min(1, strength)));
+  }, []);
+  const toggleVocalReduction = useCallback(() => setIsVocalReductionEnabled((prev) => !prev), []);
+  const analyzeVocals = useCallback(async () => {
+    if (!videoFile) {
+      pushToast("Load a video before analyzing vocals.", "warning");
+      return;
+    }
+    if (settings.apiKeys.length === 0) {
+      pushToast("Add a Gemini API key in Settings before analyzing vocals.", "warning");
+      setSettingsOpen(true);
+      return;
+    }
+    vocalAnalysisController.current?.abort();
+    const controller = new AbortController();
+    vocalAnalysisController.current = controller;
+    setIsAnalyzingVocals(true);
+    try {
+      const result = await analyzeVideoVocals({
+        videoFile,
+        apiKeys: settings.apiKeys,
+        model: settings.model,
+        signal: controller.signal,
+      });
+      setVocalAnalysis(result);
+      setVocalReductionStrengthState(result.recommendedStrength);
+      setIsVocalReductionEnabled(result.hasVocals);
+      pushToast(
+        result.hasVocals
+          ? `Vocals detected. Reduction set to ${Math.round(result.recommendedStrength * 100)}%.`
+          : "Gemini did not detect clear vocals in this video.",
+        result.hasVocals ? "success" : "info",
+      );
+    } catch (error) {
+      if (!(error instanceof TranscriptionCancelled)) {
+        pushToast(error instanceof Error ? error.message : "Vocal analysis failed.", "error");
+      }
+    } finally {
+      if (vocalAnalysisController.current === controller) vocalAnalysisController.current = null;
+      setIsAnalyzingVocals(false);
+    }
+  }, [videoFile, settings.apiKeys, settings.model, pushToast]);
   const toggleShowSubtitles = useCallback(() => setShowSubtitles((prev) => !prev), []);
   const setSubtitleSize = useCallback((size: number) => {
     setSubtitleSizeState(Math.max(12, Math.min(48, Math.round(size))));
@@ -569,6 +800,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setVideoDuration(0);
     removeBgm();
     setIsOriginalAudioMuted(false);
+    setIsVocalReductionEnabled(false);
+    setVocalAnalysis(null);
   }, [removeBgm]);
 
   // --------------------------------------------------------------- srt i/o
@@ -590,19 +823,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
       pushToast("No subtitles to export.", "warning");
       return;
     }
-    const exportSegments = segments.flatMap((segment) =>
-      mapSourceRangeToTimeline(
-        parseTimeToSeconds(segment.textStart),
-        parseTimeToSeconds(segment.textEnd),
-        videoAds,
-        videoDuration,
-      ).map((range, index) => ({
+    const placedVideos = placeVideoAds(videoAds, videoDuration);
+    const exportSegments = segments.flatMap((segment) => {
+      const start = parseTimeToSeconds(segment.textStart);
+      const end = parseTimeToSeconds(segment.textEnd);
+      const sourceVideo = segment.sourceVideoId
+        ? placedVideos.find((video) => video.id === segment.sourceVideoId)
+        : undefined;
+      const ranges = sourceVideo
+        ? [{ start: sourceVideo.timelineStart + start, end: sourceVideo.timelineStart + end }]
+        : mapSourceRangeToTimeline(start, end, videoAds, videoDuration);
+      return ranges.map((range, index) => ({
         ...segment,
         id: `${segment.id}-${index}`,
         textStart: range.start.toFixed(3),
         textEnd: range.end.toFixed(3),
-      })),
-    );
+      }));
+    });
     const content = buildSrt(exportSegments);
     const fileName = videoFile ? `${videoFile.name.replace(/\.[^/.]+$/, "")}.srt` : "project_subtitles.srt";
 
@@ -638,6 +875,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // -------------------------------------------------------------- transcribe
   const startTranscription = useCallback(async () => {
+    if (transcribeController.current) return;
     if (!videoFile) {
       pushToast("Please upload a video first.", "error");
       return;
@@ -648,25 +886,47 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    setIsTranscribing(true);
     const controller = new AbortController();
     transcribeController.current = controller;
+    setIsTranscribing(true);
 
     try {
-      pushToast("Analyzing video with Gemini...", "info");
-      const result = await transcribeVideo({
-        videoFile,
-        apiKeys: settings.apiKeys,
-        model: settings.model,
-        videoDuration,
-        signal: controller.signal,
-      });
+      const mainVideos = [
+        { id: undefined, file: videoFile, duration: videoDuration },
+        ...videoAds
+          .filter((video) => video.track === "main")
+          .map((video) => ({ id: video.id, file: video.file, duration: video.sourceDuration })),
+      ];
+      setTranscriptionProgress({ completed: 0, total: mainVideos.length });
+      pushToast(`Transcribing ${mainVideos.length} main video${mainVideos.length === 1 ? "" : "s"}...`, "info");
+
+      const results: SubtitleSegment[][] = Array.from({ length: mainVideos.length });
+      let nextVideoIndex = 0;
+      const transcribeNext = async () => {
+        while (nextVideoIndex < mainVideos.length && !controller.signal.aborted) {
+          const index = nextVideoIndex++;
+          const video = mainVideos[index];
+          const videoSegments = await transcribeVideo({
+            videoFile: video.file,
+            apiKeys: settings.apiKeys,
+            model: settings.model,
+            videoDuration: video.duration,
+            signal: controller.signal,
+          });
+          results[index] = videoSegments.map((segment) => ({ ...segment, sourceVideoId: video.id }));
+          setTranscriptionProgress((prev) => ({ ...prev, completed: prev.completed + 1 }));
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(2, mainVideos.length) }, () => transcribeNext()));
+      const result = results.flat();
       setSegmentsState((prev) => {
         pushHistory(prev);
         return result;
       });
-      pushToast("Transcription complete.", "success");
+      setSelectionState(result.flatMap((segment) => [`text-${segment.id}`, `audio-${segment.id}`]));
+      pushToast(`Transcription complete for ${mainVideos.length} main video${mainVideos.length === 1 ? "" : "s"}.`, "success");
     } catch (error) {
+      controller.abort();
       if (error instanceof TranscriptionCancelled) {
         pushToast("Transcription cancelled.", "info");
       } else {
@@ -674,65 +934,90 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     } finally {
       setIsTranscribing(false);
+      setTranscriptionProgress({ completed: 0, total: 0 });
       transcribeController.current = null;
     }
-  }, [videoFile, settings.apiKeys, settings.model, videoDuration, pushHistory, pushToast]);
+  }, [videoFile, videoAds, settings.apiKeys, settings.model, videoDuration, pushHistory, pushToast]);
 
   const cancelTranscription = useCallback(() => {
     transcribeController.current?.abort();
-    setIsTranscribing(false);
   }, []);
 
   // ----------------------------------------------------------- audio gen
   const retimeSegments = useCallback((items: SubtitleSegment[], duration: number): SubtitleSegment[] => {
-    const sorted = [...items].sort(
-      (a, b) => parseTimeToSeconds(a.textStart) - parseTimeToSeconds(b.textStart),
-    );
     const copy = items.map((segment) => ({ ...segment }));
+    const copyById = new Map(copy.map((segment) => [segment.id, segment]));
+    const segmentsBySource = new Map<string, SubtitleSegment[]>();
 
-    sorted.forEach((segment, index) => {
-      if (segment.audioStatus !== "ready" || !segment.baseAudioDuration) return;
-      const next = sorted[index + 1];
-      const start = parseTimeToSeconds(segment.textStart);
-      const available = next ? parseTimeToSeconds(next.textStart) - start : duration - start;
-      const scaled = segment.baseAudioDuration / (segment.speed || 1);
-      if (scaled > available && available > 0.1) {
-        let speed = segment.baseAudioDuration / available;
-        speed = Math.max(0.5, Math.min(2.5, speed));
-        const target = copy.find((item) => item.id === segment.id);
-        if (target) {
-          let end = start + segment.baseAudioDuration / speed;
-          if (duration > 0 && end > duration) end = duration;
-          target.speed = speed;
-          target.audioEnd = end.toFixed(2);
+    items.forEach((segment) => {
+      const sourceId = segment.sourceVideoId ?? "primary";
+      const group = segmentsBySource.get(sourceId);
+      if (group) group.push(segment);
+      else segmentsBySource.set(sourceId, [segment]);
+    });
+
+    segmentsBySource.forEach((sourceSegments, sourceId) => {
+      const sorted = sourceSegments.sort(
+        (a, b) => parseTimeToSeconds(a.textStart) - parseTimeToSeconds(b.textStart),
+      );
+      const sourceDuration = sourceId === "primary"
+        ? duration
+        : videoAds.find((video) => video.id === sourceId)?.sourceDuration ?? duration;
+
+      sorted.forEach((segment, index) => {
+        if (segment.audioStatus !== "ready" || !segment.baseAudioDuration) return;
+        const next = sorted[index + 1];
+        const start = parseTimeToSeconds(segment.textStart);
+        const available = next ? parseTimeToSeconds(next.textStart) - start : sourceDuration - start;
+        const scaled = segment.baseAudioDuration / (segment.speed || 1);
+        if (scaled > available && available > 0.1) {
+          let speed = segment.baseAudioDuration / available;
+          speed = Math.max(0.5, Math.min(2.5, speed));
+          const target = copyById.get(segment.id);
+          if (target) {
+            let end = start + segment.baseAudioDuration / speed;
+            if (sourceDuration > 0 && end > sourceDuration) end = sourceDuration;
+            target.speed = speed;
+            target.audioEnd = end.toFixed(2);
+          }
         }
-      }
+      });
     });
 
     return copy;
-  }, []);
+  }, [videoAds]);
 
   const generateSelectedAudio = useCallback(async () => {
-    const selected = segments
+    if (generationActiveRef.current) return;
+    const selectedIds = new Set(selection.map((item) => item.replace(/^(text|audio)-/, "")));
+    const selectedByUser = segments
       .map((segment, index) => ({ segment, index }))
-      .filter(({ segment }) => selection.includes(`text-${segment.id}`) || selection.includes(`audio-${segment.id}`));
+      .filter(({ segment }) => selectedIds.has(segment.id));
+    const selected = selectedByUser.length > 0
+      ? selectedByUser
+      : segments.map((segment, index) => ({ segment, index }));
 
     if (selected.length === 0) {
-      pushToast("Please select at least one subtitle block.", "warning");
+      pushToast("Transcribe or import subtitles before generating audio.", "warning");
       return;
     }
 
+    generationActiveRef.current = true;
     setIsGeneratingAudio(true);
+    setAudioGenerationProgress({ completed: 0, total: selected.length });
     stopFlag.current = false;
 
-    const concurrency = 3;
+    const concurrency = Math.min(4, selected.length);
     let fatal = false;
+    let fatalError = "";
+    let nextIndex = 0;
 
-    const worker = async ({ segment, index }: { segment: SubtitleSegment; index: number }) => {
-      setSegmentsState((prev) =>
-        prev.map((item, i) => (i === index ? { ...item, audioStatus: "generating" } : item)),
-      );
+    const selectedIdSet = new Set(selected.map(({ segment }) => segment.id));
+    setSegmentsState((prev) => prev.map((item) =>
+      selectedIdSet.has(item.id) ? { ...item, audioStatus: "generating" } : item,
+    ));
 
+    const worker = async ({ segment }: { segment: SubtitleSegment }) => {
       try {
         const response = await generateAudio({
           text: segment.text,
@@ -744,7 +1029,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
         if (!response.success || !response.url) {
           setSegmentsState((prev) =>
-            prev.map((item, i) => (i === index ? { ...item, audioStatus: "idle" } : item)),
+            prev.map((item) => (item.id === segment.id ? { ...item, audioStatus: "idle" } : item)),
           );
           return { success: false, fatal: true, error: response.error || "Audio generation failed." };
         }
@@ -760,7 +1045,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
         setSegmentsState((prev) =>
           prev.map((item, i) =>
-            i === index
+            item.id === segment.id
               ? {
                   ...item,
                   audioStatus: "ready",
@@ -775,7 +1060,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return { success: true, fatal: false };
       } catch (error) {
         setSegmentsState((prev) =>
-          prev.map((item, i) => (i === index ? { ...item, audioStatus: "idle" } : item)),
+          prev.map((item) => (item.id === segment.id ? { ...item, audioStatus: "idle" } : item)),
         );
         return {
           success: false,
@@ -785,24 +1070,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     };
 
-    for (let i = 0; i < selected.length; i += concurrency) {
-      if (stopFlag.current || fatal) break;
-      const batch = selected.slice(i, i + concurrency);
-      const results = await Promise.all(batch.map((entry) => worker(entry)));
-      const failed = results.find((result) => result.fatal);
-      if (failed) {
-        pushToast(failed.error || "Audio generation failed.", "error");
-        fatal = true;
+    const runQueue = async () => {
+      while (!stopFlag.current && !fatal && nextIndex < selected.length) {
+        const entry = selected[nextIndex++];
+        const result = await worker(entry);
+        setAudioGenerationProgress((prev) => ({ ...prev, completed: prev.completed + 1 }));
+        if (result.fatal) {
+          fatalError = result.error || "Audio generation failed.";
+          fatal = true;
+        }
       }
-    }
+    };
 
-    setSegmentsState((prev) => retimeSegments(prev, videoDuration));
+    await Promise.all(Array.from({ length: concurrency }, () => runQueue()));
+    if (fatal) pushToast(fatalError, "error");
+
+    setSegmentsState((prev) => retimeSegments(prev.map((item) =>
+      selectedIdSet.has(item.id) && item.audioStatus === "generating"
+        ? { ...item, audioStatus: "idle" }
+        : item,
+    ), videoDuration));
+    generationActiveRef.current = false;
     setIsGeneratingAudio(false);
+    setAudioGenerationProgress({ completed: 0, total: 0 });
   }, [segments, selection, settings.tempPath, videoDuration, retimeSegments, pushToast]);
 
   const stopAudioGeneration = useCallback(() => {
     stopFlag.current = true;
-    setIsGeneratingAudio(false);
   }, []);
 
   const playSegment = useCallback(
@@ -864,12 +1158,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ? { name: bgm.name, start: bgm.start, volume: bgm.volume, isMuted: bgm.isMuted }
       : null;
 
+    const placedVideos = placeVideoAds(videoAds, videoDuration);
     const payload: RenderPayload = {
       audioTracks: segments
         .filter((segment) => segment.audioStatus === "ready" && segment.audioUrl)
         .map((segment) => ({
           file: segment.audioUrl!.split("&t=")[0],
-          start: sourceTimeToTimelineTime(parseFloat(segment.audioStart), videoAds, videoDuration),
+          start: segment.sourceVideoId
+            ? (placedVideos.find((video) => video.id === segment.sourceVideoId)?.timelineStart ?? 0) + parseFloat(segment.audioStart)
+            : sourceTimeToTimelineTime(parseFloat(segment.audioStart), videoAds, videoDuration),
           speed: segment.speed || 1,
           duration: segment.baseAudioDuration
             ? segment.baseAudioDuration / (segment.speed || 1)
@@ -881,8 +1178,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...(logo?.placement ? { logo: logo.placement } : {}),
         ...(banner?.placement ? { banner: banner.placement } : {}),
       },
-      videoAds: videoAds.map((ad) => ({ start: ad.start, duration: ad.duration })),
+      videoAds: videoAds.map((ad) => ({ start: ad.start, duration: ad.duration, track: ad.track })),
       isOriginalAudioMuted,
+      vocalReductionStrength: isVocalReductionEnabled ? vocalReductionStrength : 0,
       outputFileName: render.title,
       exportPath,
     };
@@ -927,7 +1225,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         error: error instanceof Error ? error.message : "Failed to connect to the render engine.",
       }));
     }
-  }, [videoFile, bgm, videoAds, logo, banner, blurBoxes, segments, isOriginalAudioMuted, render.title, exportPath]);
+  }, [videoFile, bgm, videoAds, logo, banner, blurBoxes, segments, isOriginalAudioMuted, isVocalReductionEnabled, vocalReductionStrength, render.title, exportPath]);
 
   const revealExportFolder = useCallback(async () => {
     try {
@@ -939,10 +1237,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const value: AppContextValue = {
     isDark,
+    themeMode,
     theme,
     toggleMode,
+    setThemeMode,
     updateThemeColor,
     resetTheme,
+    glassBlur,
+    setGlassBlur,
+    reduceMotion,
+    setReduceMotion,
     settings,
     exportPath,
     setModel,
@@ -956,12 +1260,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     timelineDuration,
     setVideoDuration,
     loadVideo,
+    loadVideos,
     bgm,
     loadBgm,
     removeBgm,
     updateBgm,
     videoAds,
     loadVideoAd,
+    loadVideoAds,
     updateVideoAd,
     removeVideoAd,
     clearVideoAds,
@@ -977,6 +1283,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     clearBlurBoxes,
     isOriginalAudioMuted,
     toggleOriginalAudio,
+    isVocalReductionEnabled,
+    vocalReductionStrength,
+    setVocalReductionStrength,
+    isAnalyzingVocals,
+    vocalAnalysis,
+    analyzeVocals,
+    toggleVocalReduction,
     showSubtitles,
     toggleShowSubtitles,
     subtitleSize,
@@ -994,9 +1307,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     selection,
     setSelection,
     isTranscribing,
+    transcriptionProgress,
     startTranscription,
     cancelTranscription,
     isGeneratingAudio,
+    audioGenerationProgress,
     generateSelectedAudio,
     stopAudioGeneration,
     playSegment,

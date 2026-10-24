@@ -1,15 +1,15 @@
 "use client";
 
-import { Moon, Sun, Settings, Sparkles,Clapperboard, Trash2, EraserIcon, CalendarArrowDownIcon, ClipboardEdit, RefreshCcwIcon, RecycleIcon } from "lucide-react";
+import { Clapperboard, Moon, Recycle, Settings, Sparkles, Sun } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 
 export default function Header() {
-  const { isDark, toggleMode, setSettingsOpen, openRenderModal,clearAll  } = useApp();
+  const { isDark, toggleMode, setSettingsOpen, openRenderModal, clearAll, videoFile, segments } = useApp();
 
   return (
-    <header className="studio-header flex items-center justify-between bg-[var(--bg-panel)] border-b border-[var(--border-color)] z-10 shrink-0">
-      <div className="flex items-center gap-3">
-        <div className="w-10 h-10 rounded-[5px] overflow-hidden flex items-center justify-center bg-[var(--bg-base)] border border-[var(--border-light)] shrink-0">
+    <header className="studio-header editor-topbar bg-[var(--bg-panel)] border-b border-[var(--border-color)] z-10 shrink-0">
+      <div className="editor-brand">
+        <div className="editor-logo">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src="/logo.png"
@@ -20,19 +20,29 @@ export default function Header() {
             }}
           />
         </div>
-        <div className="flex flex-col justify-center">
+        <div className="editor-brand-copy">
           <div className="flex items-center gap-2 leading-tight">
-            <h1 className="text-lg font-semibold tracking-tight text-[var(--text-bright)]">K2 Tools</h1>
+            <h1>K2 Tools</h1>
             <strong className="pro-label" aria-label="Pro edition">
               <Sparkles size={11} strokeWidth={2.25} aria-hidden="true" />
               Pro <small>v0.1</small>
             </strong>
           </div>
+          <span>AI dubbing studio</span>
         </div>
       </div>
 
-      <div className="flex items-center gap-2">
-      <button
+      <div className="editor-project-status" title={videoFile?.name ?? "No media loaded"}>
+        <span className={`editor-status-light ${videoFile ? "is-online" : ""}`} />
+        <span className="editor-project-copy">
+          <small>Current project</small>
+          <strong>{videoFile?.name ?? "Untitled project"}</strong>
+        </span>
+        <span className="editor-project-count">{segments.length} captions</span>
+      </div>
+
+      <div className="editor-topbar-actions">
+        <button
           onClick={openRenderModal}
           className="studio-button studio-button-primary"
         >
@@ -41,9 +51,10 @@ export default function Header() {
         </button>
         <button
           onClick={clearAll}
-          className="studio-button studio-button-primary"
+          className="studio-button studio-button-quiet editor-clear-button"
+          title="Clear the current project"
         >
-          <RecycleIcon size={18} />
+          <Recycle size={16} />
           <span>Clear All</span>
         </button>
         <button
@@ -56,7 +67,7 @@ export default function Header() {
         </button>
         <button
           onClick={() => setSettingsOpen(true)}
-          className="studio-button settings-trigger"
+          className="studio-button settings-trigger editor-settings-button"
           title="Application Settings"
         >
           <Settings size={18} />

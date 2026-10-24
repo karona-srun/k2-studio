@@ -1,4 +1,4 @@
-import type { AppSettings, ThemeColors } from "./types";
+import type { AppSettings, ThemeColors, ThemeMode } from "./types";
 
 // An empty setting lets the backend choose a native folder on its host OS.
 export const DEFAULT_TEMP_PATH = "";
@@ -27,6 +27,8 @@ const KEYS = {
   themeDark: "aiDubberThemeDark",
   themeLight: "aiDubberThemeLight",
   mode: "aiDubberMode",
+  glassBlur: "aiDubberGlassBlur",
+  reduceMotion: "aiDubberReduceMotion",
 };
 
 const hasWindow = () => typeof window !== "undefined";
@@ -81,9 +83,9 @@ export function saveExportPath(path: string): void {
   localStorage.setItem(KEYS.exportPath, path);
 }
 
-export function loadTheme(): { isDark: boolean; dark: ThemeColors; light: ThemeColors } {
+export function loadTheme(): { mode: ThemeMode; dark: ThemeColors; light: ThemeColors } {
   if (!hasWindow()) {
-    return { isDark: true, dark: DEFAULT_THEME_DARK, light: DEFAULT_THEME_LIGHT };
+    return { mode: "dark", dark: DEFAULT_THEME_DARK, light: DEFAULT_THEME_LIGHT };
   }
 
   const readTheme = (key: string, fallback: ThemeColors): ThemeColors => {
@@ -96,16 +98,39 @@ export function loadTheme(): { isDark: boolean; dark: ThemeColors; light: ThemeC
     }
   };
 
+  const storedMode = localStorage.getItem(KEYS.mode);
+  const mode: ThemeMode = storedMode === "light" || storedMode === "system" ? storedMode : "dark";
+
   return {
-    isDark: localStorage.getItem(KEYS.mode) !== "light",
+    mode,
     dark: readTheme(KEYS.themeDark, DEFAULT_THEME_DARK),
     light: readTheme(KEYS.themeLight, DEFAULT_THEME_LIGHT),
   };
 }
 
-export function saveThemeMode(isDark: boolean): void {
+export function saveThemeMode(mode: ThemeMode): void {
   if (!hasWindow()) return;
-  localStorage.setItem(KEYS.mode, isDark ? "dark" : "light");
+  localStorage.setItem(KEYS.mode, mode);
+}
+
+export function loadAppearance(): { glassBlur: number; reduceMotion: boolean } {
+  if (!hasWindow()) return { glassBlur: 8, reduceMotion: false };
+  const rawBlur = localStorage.getItem(KEYS.glassBlur);
+  const storedBlur = rawBlur === null ? Number.NaN : Number(rawBlur);
+  return {
+    glassBlur: Number.isFinite(storedBlur) ? Math.min(24, Math.max(0, storedBlur)) : 8,
+    reduceMotion: localStorage.getItem(KEYS.reduceMotion) === "true",
+  };
+}
+
+export function saveGlassBlur(value: number): void {
+  if (!hasWindow()) return;
+  localStorage.setItem(KEYS.glassBlur, String(value));
+}
+
+export function saveReduceMotion(value: boolean): void {
+  if (!hasWindow()) return;
+  localStorage.setItem(KEYS.reduceMotion, String(value));
 }
 
 export function saveTheme(isDark: boolean, colors: ThemeColors): void {

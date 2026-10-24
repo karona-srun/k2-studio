@@ -211,7 +211,15 @@ export function createServer(outDir: string): Express {
 
       const filters: string[] = [];
       const mixLabels: string[] = [];
-      const requestedVideoAds = payload.videoAds ?? (payload.videoAd ? [payload.videoAd] : []);
+      const vocalReductionStrength = Math.max(0, Math.min(1, Number(payload.vocalReductionStrength) || 0));
+      const vocalReductionFilter = vocalReductionStrength > 0
+        ? `aformat=channel_layouts=stereo,pan=stereo|c0=c0-${vocalReductionStrength.toFixed(3)}*c1|c1=c1-${vocalReductionStrength.toFixed(3)}*c0,volume=${(1 / (1 + vocalReductionStrength * 0.18)).toFixed(3)}`
+        : "";
+      const requestedVideoAds: { start: number; duration: number; track: "main" | "ad" }[] = payload.videoAds
+        ? payload.videoAds.map((video) => ({ ...video, track: video.track ?? "ad" }))
+        : payload.videoAd
+          ? [{ ...payload.videoAd, track: "ad" }]
+          : [];
       let insertedDuration = 0;
       const placedAdConfigs = requestedVideoAds
         .map((ad, index) => ({ ...ad, index }))
@@ -223,6 +231,7 @@ export function createServer(outDir: string): Express {
           return { ...ad, duration, timelineStart };
         });
       const adMuteExpression = placedAdConfigs
+        .filter((ad) => ad.track !== "main")
         .map((ad) => `between(t,${ad.timelineStart.toFixed(3)},${(ad.timelineStart + ad.duration).toFixed(3)})`)
         .join("+");
       let inputIndex = 1;
@@ -253,11 +262,24 @@ export function createServer(outDir: string): Express {
       }
 
       if (bgmFile && payload.bgmTrack && !payload.bgmTrack.isMuted) {
+        try {
+          const bgmMetadata = await probeMedia(bgmFile.path);
+          if (!bgmMetadata.streams.some((stream) => stream.codec_type === "audio")) {
+            throw new Error("The selected BGM file has no audio stream.");
+          }
+        } catch (error) {
+          cleanup();
+          res.status(400).json({
+            success: false,
+            error: error instanceof Error ? error.message : "Could not read the selected BGM file.",
+          });
+          return;
+        }
         command.input(bgmFile.path);
         const idx = inputIndex++;
         const delay = Math.max(0, Math.round((payload.bgmTrack.start || 0) * 1000));
         const volume = Math.max(0, Math.min(2, payload.bgmTrack.volume ?? 0.5));
-        filters.push(`[${idx}:a]volume=${volume.toFixed(2)},asetpts=N/SR/TB,adelay=${delay}:all=1,asetpts=N/SR/TB${adMuteExpression ? `,volume=0:enable='${adMuteExpression}'` : ""}[bgm]`);
+        filters.push(`[${idx}:a]volume=${volume.toFixed(2)},asetpts=N/SR/TB,adelay=${delay}:all=1,asetpts=N/SR/TB[bgm]`);
         mixLabels.push("[bgm]");
       }
 
@@ -280,9 +302,10 @@ export function createServer(outDir: string): Express {
           command.input(adFile.path);
           const hasAudio = adMetadata.streams.some((stream) => stream.codec_type === "audio");
           videoAds.push({ path: adFile.path, inputIndex: adInputIndex, start, duration, timelineStart, hasAudio });
-          if (hasAudio) {
+          if (hasAudio && (!payload.isOriginalAudioMuted || adConfig.track !== "main")) {
             const delay = Math.round(timelineStart * 1000);
-            filters.push(`[${adInputIndex}:a]atrim=duration=${duration.toFixed(3)},asetpts=N/SR/TB,adelay=${delay}:all=1[videoAdAudio${adIndex}]`);
+            const reduceVocals = adConfig.track === "main" && vocalReductionFilter ? `,${vocalReductionFilter}` : "";
+            filters.push(`[${adInputIndex}:a]atrim=duration=${duration.toFixed(3)}${reduceVocals},asetpts=N/SR/TB,adelay=${delay}:all=1[videoAdAudio${adIndex}]`);
             mixLabels.push(`[videoAdAudio${adIndex}]`);
           }
         }
@@ -318,7 +341,7 @@ export function createServer(outDir: string): Express {
               pieces.push(`[mainVideoPart${index}]`);
               if (!payload.isOriginalAudioMuted && hasOriginalAudio) {
                 const delay = Math.round(timelineCursor * 1000);
-                filters.push(`[0:a]atrim=start=${sourceCursor.toFixed(3)}:end=${insertion.toFixed(3)},asetpts=PTS-STARTPTS,adelay=${delay}:all=1[mainAudioPart${index}]`);
+                filters.push(`[0:a]atrim=start=${sourceCursor.toFixed(3)}:end=${insertion.toFixed(3)}${vocalReductionFilter ? `,${vocalReductionFilter}` : ""},asetpts=PTS-STARTPTS,adelay=${delay}:all=1[mainAudioPart${index}]`);
                 mixLabels.unshift(`[mainAudioPart${index}]`);
               }
               timelineCursor += insertion - sourceCursor;
@@ -333,14 +356,14 @@ export function createServer(outDir: string): Express {
             pieces.push("[mainVideoTail]");
             if (!payload.isOriginalAudioMuted && hasOriginalAudio) {
               const delay = Math.round(timelineCursor * 1000);
-              filters.push(`[0:a]atrim=start=${sourceCursor.toFixed(3)}:end=${sourceDuration.toFixed(3)},asetpts=PTS-STARTPTS,adelay=${delay}:all=1[mainAudioTail]`);
+              filters.push(`[0:a]atrim=start=${sourceCursor.toFixed(3)}:end=${sourceDuration.toFixed(3)}${vocalReductionFilter ? `,${vocalReductionFilter}` : ""},asetpts=PTS-STARTPTS,adelay=${delay}:all=1[mainAudioTail]`);
               mixLabels.unshift("[mainAudioTail]");
             }
           }
           filters.push(`${pieces.join("")}concat=n=${pieces.length}:v=1:a=0[insertedVideo]`);
           baseVideoLabel = "insertedVideo";
         } else if (!payload.isOriginalAudioMuted && hasOriginalAudio) {
-          filters.push("[0:a]anull[orig]");
+          filters.push(`[0:a]${vocalReductionFilter || "anull"}[orig]`);
           mixLabels.unshift("[orig]");
         }
         if (images.length || payload.blurBoxes?.length || videoAds.length) {

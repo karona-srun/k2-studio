@@ -27,10 +27,11 @@ export interface RenderPayload {
   bgmTrack: RenderBgm | null;
   blurBoxes?: BlurBox[];
   overlayPlacements?: Partial<Record<OverlayKind, OverlayPlacement>>;
-  videoAds?: { start: number; duration: number }[];
+  videoAds?: { start: number; duration: number; track?: "main" | "ad" }[];
   // Kept for render requests created by older clients.
   videoAd?: { start: number; duration: number };
   isOriginalAudioMuted: boolean;
+  vocalReductionStrength?: number;
   outputFileName: string;
   exportPath: string;
 }

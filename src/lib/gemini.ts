@@ -19,6 +19,11 @@ const TRANSCRIBE_PROMPT =
   "CRITICAL INSTRUCTION: You MUST strictly format timestamps as HH:MM:SS.sss (e.g. 00:02:49.120). " +
   "Always include 00 for hours. Return ONLY a raw JSON array. No markdown.";
 
+const VOCAL_ANALYSIS_PROMPT =
+  "Analyze this video's audio mix for vocal reduction. Identify whether speech or singing is present and whether the vocals are likely centered in a stereo mix. " +
+  "Return ONLY one JSON object with: hasVocals (boolean), confidence (number 0-1), centeredVocals (boolean), recommendedStrength (number 0-1), and summary (one short sentence). " +
+  "Use a lower recommendedStrength when removing the center channel would seriously damage the background music. Do not claim that analysis itself separates audio.";
+
 export class TranscriptionError extends Error {
   constructor(
     message: string,
@@ -294,6 +299,85 @@ export interface TranscribeOptions {
   model: string;
   videoDuration: number;
   signal: AbortSignal;
+}
+
+export interface VocalAnalysis {
+  hasVocals: boolean;
+  confidence: number;
+  centeredVocals: boolean;
+  recommendedStrength: number;
+  summary: string;
+}
+
+export interface AnalyzeVocalsOptions {
+  videoFile: File;
+  apiKeys: string[];
+  model: string;
+  signal: AbortSignal;
+}
+
+function clampUnit(value: unknown, fallback: number): number {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(0, Math.min(1, number)) : fallback;
+}
+
+async function generateVocalAnalysis(
+  fileUri: string,
+  mimeType: string,
+  model: string,
+  key: string,
+  signal: AbortSignal,
+): Promise<VocalAnalysis> {
+  let lastError: TranscriptionError | undefined;
+  for (const candidateModel of buildModelCandidates(model)) {
+    try {
+      const response = await fetch(`${API_ROOT}/models/${candidateModel}:generateContent?key=${key}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: VOCAL_ANALYSIS_PROMPT }, { fileData: { mimeType, fileUri } }] }],
+          generationConfig: { responseMimeType: "application/json" },
+        }),
+        signal,
+      });
+      if (response.status === 429) throw new TranscriptionError("RATE_LIMIT_EXCEEDED", true);
+      if (!response.ok) throw new TranscriptionError(await apiErrorMessage(response, "Gemini vocal analysis"), false, response.status);
+      const json = (await response.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+      const text = json.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("").trim();
+      if (!text) throw new TranscriptionError("Gemini returned no vocal analysis.");
+      const raw = JSON.parse(text.replace(/```json/gi, "").replace(/```/g, "").trim()) as Partial<VocalAnalysis>;
+      return {
+        hasVocals: Boolean(raw.hasVocals),
+        confidence: clampUnit(raw.confidence, 0.5),
+        centeredVocals: Boolean(raw.centeredVocals),
+        recommendedStrength: clampUnit(raw.recommendedStrength, 0.85),
+        summary: typeof raw.summary === "string" ? raw.summary.slice(0, 180) : "Vocal analysis complete.",
+      };
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") throw new TranscriptionCancelled();
+      if (!(error instanceof TranscriptionError) && !(error instanceof SyntaxError)) throw error;
+      lastError = error instanceof TranscriptionError ? error : new TranscriptionError("Gemini returned invalid vocal analysis JSON.");
+      if (!isModelUnavailableError(lastError)) throw lastError;
+    }
+  }
+  throw lastError ?? new TranscriptionError("Gemini vocal analysis failed.");
+}
+
+export async function analyzeVideoVocals(options: AnalyzeVocalsOptions): Promise<VocalAnalysis> {
+  const { videoFile, apiKeys, model, signal } = options;
+  if (apiKeys.length === 0) throw new TranscriptionError("Add a Gemini API key in Settings before analyzing vocals.");
+  let lastError = "Unknown error";
+  for (const key of apiKeys) {
+    try {
+      const { uri, name } = await uploadFile(videoFile, key, signal);
+      await waitForProcessing(name, key, signal);
+      return await generateVocalAnalysis(uri, videoFile.type || "video/mp4", model, key, signal);
+    } catch (error) {
+      if (error instanceof TranscriptionCancelled || (error instanceof DOMException && error.name === "AbortError")) throw new TranscriptionCancelled();
+      lastError = error instanceof Error ? error.message : "Unknown error";
+    }
+  }
+  throw new TranscriptionError(`Vocal analysis failed: ${lastError}`);
 }
 
 export async function transcribeVideo(options: TranscribeOptions): Promise<SubtitleSegment[]> {

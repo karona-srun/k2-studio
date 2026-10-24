@@ -25,6 +25,8 @@ export interface BlurBox {
 
 export interface SubtitleSegment {
   id: string;
+  /** Undefined means the primary video; otherwise this identifies a V1 continuation clip. */
+  sourceVideoId?: string;
   textStart: string;
   textEnd: string;
   audioStart: string;
@@ -56,6 +58,7 @@ export interface VideoAd {
   file: File;
   url: string;
   name: string;
+  track: "main" | "ad";
   start: number;
   duration: number;
   sourceDuration: number;
@@ -67,6 +70,8 @@ export interface ThemeColors {
   accentPrimary: string;
   textPrimary: string;
 }
+
+export type ThemeMode = "dark" | "light" | "system";
 
 export interface AppSettings {
   model: string;
@@ -94,8 +99,9 @@ export interface RenderPayload {
   bgmTrack: RenderBgm | null;
   blurBoxes: BlurBox[];
   overlayPlacements?: Partial<Record<OverlayKind, OverlayPlacement>>;
-  videoAds?: { start: number; duration: number }[];
+  videoAds?: { start: number; duration: number; track?: "main" | "ad" }[];
   isOriginalAudioMuted: boolean;
+  vocalReductionStrength?: number;
   outputFileName: string;
   exportPath: string;
 }

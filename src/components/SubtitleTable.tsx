@@ -1,7 +1,7 @@
 "use client";
 
-import { useRef } from "react";
-import { Loader2, Play, ListMusic, Users, Captions, ArrowRight } from "lucide-react";
+import { useMemo, useRef } from "react";
+import { Loader2, Play, ListMusic, Users, Captions, ArrowRight, ChevronDown } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 import { parseTimeToSeconds, secondsToClock } from "@/lib/time";
 import type { VoiceProfileId } from "@/lib/types";
@@ -21,6 +21,8 @@ export default function SubtitleTable() {
     isGeneratingAudio,
     cancelTranscription,
     playSegment,
+    videoFile,
+    videoAds,
   } = useApp();
 
   const lastClickedIndex = useRef<number | null>(null);
@@ -57,14 +59,19 @@ export default function SubtitleTable() {
   };
 
   const allSelected = segments.length > 0 && selection.length >= segments.length;
+  const videoLabels = useMemo(() => new Map<string | undefined, { label: string; name: string }>([
+    [undefined, { label: "V1.1", name: videoFile?.name ?? "Main video 1" }],
+    ...videoAds
+      .filter((video) => video.track === "main")
+      .map((video, index) => [video.id, { label: `V1.${index + 2}`, name: video.name }] as const),
+  ]), [videoFile, videoAds]);
 
   return (
     <>
       <div className="subtitle-heading flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-semibold tracking-tight text-[var(--text-bright)] flex items-center gap-2">
-            Subtitle workspace <span className="studio-badge">{segments.length} lines</span>
-          </h2>
+        <div className="dock-title-block">
+          <small>Inspector</small>
+          <h2><Captions size={15} /> Captions <span className="studio-badge">{segments.length} lines</span></h2>
         </div>
         {segments.length > 0 && (
           <div className="flex items-center gap-2 text-xs">
@@ -114,6 +121,7 @@ export default function SubtitleTable() {
                     disabled={segments.length === 0}
                   />
                 </th>
+                <th className="px-1 py-1 border-b border-[var(--border-color)] w-16 bg-[var(--bg-panel)]">Video</th>
                 <th className="px-1 py-1 border-b border-[var(--border-color)] w-24 bg-[var(--bg-panel)]">Start</th>
                 <th className="px-1 py-1 border-b border-[var(--border-color)] w-24 bg-[var(--bg-panel)]">End</th>
                 <th className="px-1 py-1 border-b border-[var(--border-color)] bg-[var(--bg-panel)]">Khmer transcript</th>
@@ -153,13 +161,16 @@ export default function SubtitleTable() {
                           }}
                         />
                       </td>
-                      <td className="px-4 py-2 font-mono text-xs text-[var(--text-secondary)]">
+                      <td className="px-2 py-2 text-[10px] font-mono text-[var(--accent-text)]" title={videoLabels.get(segment.sourceVideoId)?.name}>
+                        {videoLabels.get(segment.sourceVideoId)?.label ?? "V1.1"}
+                      </td>
+                      <td className="font-mono text-xs text-[var(--text-secondary)]">
                         {secondsToClock(parseTimeToSeconds(segment.textStart))}
                       </td>
-                      <td className="px-4 py-2 font-mono text-xs text-[var(--text-secondary)]">
+                      <td className="font-mono text-xs text-[var(--text-secondary)]">
                         {secondsToClock(parseTimeToSeconds(segment.textEnd))}
                       </td>
-                      <td className="px-4 py-2" onClick={(event) => event.stopPropagation()}>
+                      <td className="px-1 py-2" onClick={(event) => event.stopPropagation()}>
                         <input
                           type="text"
                           aria-label={`Subtitle ${index + 1} text`}
@@ -170,44 +181,51 @@ export default function SubtitleTable() {
                               prev.map((item) => (item.id === segment.id ? { ...item, text: value } : item)),
                             );
                           }}
-                          className="w-full bg-transparent border-none outline-none font-khmer text-[13px] tracking-wide text-[var(--text-primary)] focus:text-[var(--text-bright)]"
+                          className="w-full rounded-[5px] transition-colors bg-[var(--bg-hover)] px-1 py-2 border  outline-none font-khmer text-[14px] text-[var(--text-primary)] focus:text-[var(--text-bright)]"
                         />
                       </td>
-                      <td className="px-4 py-2" onClick={(event) => event.stopPropagation()}>
-                        <select
-                          value={segment.gender}
-                          aria-label={`Subtitle ${index + 1} voice`}
-                          title={getVoiceProfile(segment.gender).description}
-                          disabled={isGeneratingAudio}
-                          onChange={(event) => updateSegment(segment.id, { gender: event.target.value as VoiceProfileId })}
-                          className="w-44 bg-[var(--bg-base)] border border-[var(--border-light)] text-[var(--text-primary)] text-xs rounded-[5px] px-2 py-1 outline-none focus:border-[var(--accent-primary)]"
-                        >
-                          {VOICE_PROFILES.map((profile) => (
-                            <option key={profile.id} value={profile.id}>{profile.label} · {profile.description}</option>
-                          ))}
-                        </select>
+                      <td className="px-1 py-2" onClick={(event) => event.stopPropagation()}>
+                        <div className="voice-select-wrap">
+                          <select
+                            value={segment.gender}
+                            aria-label={`Subtitle ${index + 1} voice`}
+                            title={getVoiceProfile(segment.gender).description}
+                            disabled={isGeneratingAudio}
+                            onChange={(event) => updateSegment(segment.id, { gender: event.target.value as VoiceProfileId })}
+                            className="voice-select"
+                          >
+                            {VOICE_PROFILES.map((profile) => (
+                              <option key={profile.id} value={profile.id}>{profile.label}</option>
+                            ))}
+                          </select>
+                          <ChevronDown className="voice-select-chevron" size={14} aria-hidden="true" />
+                        </div>
                       </td>
-                      <td className="px-4 py-2 text-center" onClick={(event) => event.stopPropagation()}>
-                        <select
-                          value={voiceSpeed}
-                          aria-label={`Subtitle ${index + 1} voice speed`}
-                          title="Voice playback speed (1× is normal)"
-                          onChange={(event) => {
-                            const speed = Number(event.target.value);
-                            updateSegment(segment.id, {
-                              speed,
-                              ...(segment.baseAudioDuration > 0 ? {
-                                audioEnd: (parseTimeToSeconds(segment.audioStart) + segment.baseAudioDuration / speed).toFixed(2),
-                              } : {}),
-                            });
-                          }}
-                          className="bg-[var(--bg-base)] border border-[var(--border-light)] text-[var(--text-primary)] text-xs rounded-[5px] px-2 py-1 outline-none focus:border-[var(--accent-primary)] tabular-nums"
-                        >
-                          {!VOICE_SPEEDS.includes(voiceSpeed) && <option value={voiceSpeed}>{Number(voiceSpeed.toFixed(3))}×</option>}
-                          {VOICE_SPEEDS.map((speed) => <option key={speed} value={speed}>{speed.toFixed(1)}×</option>)}
-                        </select>
+                      <td className="px-1 py-2 text-center" onClick={(event) => event.stopPropagation()}>
+                        <div className="voice-select-wrap voice-speed-select-wrap">
+                          <select
+                            value={voiceSpeed}
+                            aria-label={`Subtitle ${index + 1} voice speed`}
+                            title="Voice playback speed (1× is normal)"
+                            disabled={isGeneratingAudio}
+                            onChange={(event) => {
+                              const speed = Number(event.target.value);
+                              updateSegment(segment.id, {
+                                speed,
+                                ...(segment.baseAudioDuration > 0 ? {
+                                  audioEnd: (parseTimeToSeconds(segment.audioStart) + segment.baseAudioDuration / speed).toFixed(2),
+                                } : {}),
+                              });
+                            }}
+                            className="voice-select voice-speed-select tabular-nums"
+                          >
+                            {!VOICE_SPEEDS.includes(voiceSpeed) && <option value={voiceSpeed}>{Number(voiceSpeed.toFixed(3))}×</option>}
+                            {VOICE_SPEEDS.map((speed) => <option key={speed} value={speed}>{speed.toFixed(1)}×</option>)}
+                          </select>
+                          <ChevronDown className="voice-select-chevron" size={14} aria-hidden="true" />
+                        </div>
                       </td>
-                      <td className="px-4 py-2 text-center" onClick={(event) => event.stopPropagation()}>
+                      <td className="px-2 py-2 text-center" onClick={(event) => event.stopPropagation()}>
                         {segment.audioStatus === "idle" && (
                           <span className="status-badge"><span />Pending</span>
                         )}
@@ -231,7 +249,7 @@ export default function SubtitleTable() {
                 })
               ) : (
                 <tr>
-                  <td colSpan={7} className="px-4 py-16 text-center text-[var(--text-muted)]">
+                  <td colSpan={8} className="px-4 py-16 text-center text-[var(--text-muted)]">
                     {isTranscribing ? (
                       <div className="flex flex-col items-center gap-3">
                         <Loader2 size={32} className="animate-spin text-[var(--accent-text)]" />

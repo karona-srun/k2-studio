@@ -7,6 +7,7 @@ import { secondsToClock, parseTimeToSeconds } from "@/lib/time";
 import { mediaUrl } from "@/lib/api";
 import { placeVideoAds, sourceTimeToTimelineTime, timelineTimeToSourceTime } from "@/lib/video-ads";
 import { fitInside, getOverlayRect } from "../../electron/overlay-layout";
+import { createVocalReducer, type VocalReducer } from "@/lib/vocal-isolation";
 
 export default function VideoPreview() {
   const {
@@ -15,11 +16,14 @@ export default function VideoPreview() {
     videoDuration,
     timelineDuration,
     setVideoDuration,
-    loadVideo,
+    loadVideos,
     activeSegment,
     showSubtitles,
     toggleShowSubtitles,
     isOriginalAudioMuted,
+    toggleOriginalAudio,
+    isVocalReductionEnabled,
+    vocalReductionStrength,
     segments,
     setSegments,
     logo,
@@ -31,6 +35,7 @@ export default function VideoPreview() {
     removeBlurBox,
     subtitleSize,
     videoAds,
+    bgm,
   } = useApp();
 
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -53,6 +58,7 @@ export default function VideoPreview() {
   const lastActiveSubtitleId = useRef<string | null>(null);
   const lastActiveAudioId = useRef<string | null>(null);
   const currentAudioRef = useRef<HTMLAudioElement | null>(null);
+  const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [volume, setVolume] = useState(1);
@@ -63,6 +69,89 @@ export default function VideoPreview() {
   const resumeAfterAdRef = useRef(false);
   const pendingAdOffsetRef = useRef(0);
   const switchingToAdRef = useRef(false);
+  const vocalReducerRef = useRef<VocalReducer | null>(null);
+  const adVocalReducerRef = useRef<{ element: HTMLVideoElement; reducer: VocalReducer } | null>(null);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !isVocalReductionEnabled) {
+      vocalReducerRef.current?.setStrength(0);
+      vocalReducerRef.current?.setOutputVolume(isOriginalAudioMuted ? 0 : volume);
+      if (video && vocalReducerRef.current) video.volume = 1;
+      return;
+    }
+    try {
+      if (!vocalReducerRef.current) vocalReducerRef.current = createVocalReducer(video, vocalReductionStrength);
+      vocalReducerRef.current.setStrength(vocalReductionStrength);
+      vocalReducerRef.current.setOutputVolume(isOriginalAudioMuted ? 0 : volume);
+      video.volume = 1;
+      if (!video.paused) void vocalReducerRef.current.resume();
+    } catch {
+      // The ordinary media-element output remains available when Web Audio is unsupported.
+    }
+  }, [isVocalReductionEnabled, vocalReductionStrength, isOriginalAudioMuted, videoUrl, volume]);
+
+  useEffect(() => {
+    const video = adVideoRef.current;
+    const shouldReduce = isVocalReductionEnabled && activeVideoAd?.track === "main";
+    if (!video) return;
+    if (adVocalReducerRef.current && adVocalReducerRef.current.element !== video) {
+      adVocalReducerRef.current.reducer.dispose();
+      adVocalReducerRef.current = null;
+    }
+    if (!shouldReduce) {
+      adVocalReducerRef.current?.reducer.setStrength(0);
+      adVocalReducerRef.current?.reducer.setOutputVolume(isOriginalAudioMuted ? 0 : volume);
+      if (adVocalReducerRef.current) video.volume = 1;
+      return;
+    }
+    try {
+      if (adVocalReducerRef.current?.element !== video) {
+        adVocalReducerRef.current?.reducer.dispose();
+        adVocalReducerRef.current = { element: video, reducer: createVocalReducer(video, vocalReductionStrength) };
+      }
+      adVocalReducerRef.current.reducer.setStrength(vocalReductionStrength);
+      adVocalReducerRef.current.reducer.setOutputVolume(isOriginalAudioMuted ? 0 : volume);
+      video.volume = 1;
+      if (!video.paused) void adVocalReducerRef.current.reducer.resume();
+    } catch {
+      // Keep normal playback if a browser cannot construct the processing graph.
+    }
+  }, [activeVideoAd, isVocalReductionEnabled, vocalReductionStrength, isOriginalAudioMuted, volume]);
+
+  useEffect(() => {
+    if (!bgm.src) {
+      bgmAudioRef.current = null;
+      return;
+    }
+    const audio = new Audio(bgm.src);
+    audio.preload = "auto";
+    bgmAudioRef.current = audio;
+    return () => {
+      audio.pause();
+      audio.src = "";
+      if (bgmAudioRef.current === audio) bgmAudioRef.current = null;
+    };
+  }, [bgm.src]);
+
+  const syncBgm = (projectTime: number, shouldPlay: boolean) => {
+    const audio = bgmAudioRef.current;
+    if (!audio) return;
+    const offset = projectTime - bgm.start;
+    const pastEnd = Number.isFinite(audio.duration) && offset >= audio.duration;
+    // Original-video muting is intentionally not part of the BGM audio bus.
+    audio.muted = bgm.isMuted || volume === 0;
+    if (offset < 0 || pastEnd || bgm.isMuted || volume === 0) {
+      audio.pause();
+      if (offset < 0) audio.currentTime = 0;
+      return;
+    }
+    const safeOffset = Math.max(0, offset);
+    if (Math.abs(audio.currentTime - safeOffset) > 0.35) audio.currentTime = safeOffset;
+    audio.volume = Math.max(0, Math.min(1, bgm.volume * volume));
+    if (shouldPlay && audio.paused) void audio.play().catch(() => {});
+    if (!shouldPlay && !audio.paused) audio.pause();
+  };
 
   const updateProjectTime = (time: number) => {
     setCurrentTime(time);
@@ -72,6 +161,15 @@ export default function VideoPreview() {
   useEffect(() => {
     if (activeVideoAdId && !videoAds.some((ad) => ad.id === activeVideoAdId)) setActiveVideoAdId(null);
   }, [activeVideoAdId, videoAds]);
+
+  useEffect(() => {
+    const audio = bgmAudioRef.current;
+    if (!audio) return;
+    audio.muted = bgm.isMuted || volume === 0;
+    audio.volume = Math.max(0, Math.min(1, bgm.volume * volume));
+    if (bgm.isMuted || volume === 0) audio.pause();
+    else syncBgm(currentTime, isPlaying);
+  }, [bgm.volume, bgm.isMuted, volume, currentTime, isPlaying, isOriginalAudioMuted]);
 
   useEffect(() => {
     const mainVideo = videoRef.current;
@@ -101,6 +199,7 @@ export default function VideoPreview() {
         if (isPlaying) void mainVideo.play().catch(() => {});
       }
       updateProjectTime(time);
+      syncBgm(time, isPlaying);
     };
     window.addEventListener("k2-project-seek", seekProject);
     return () => window.removeEventListener("k2-project-seek", seekProject);
@@ -208,14 +307,24 @@ export default function VideoPreview() {
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    video.volume = volume;
+    video.volume = vocalReducerRef.current ? 1 : volume;
     if (volume === 0 || isOriginalAudioMuted || activeVideoAd) video.muted = true;
     else video.muted = false;
+    vocalReducerRef.current?.setOutputVolume(isOriginalAudioMuted || activeVideoAd ? 0 : volume);
 
     if (currentAudioRef.current) {
       currentAudioRef.current.volume = volume;
     }
-    if (adVideoRef.current) adVideoRef.current.volume = volume;
+    if (adVideoRef.current) {
+      const reducer = adVocalReducerRef.current?.element === adVideoRef.current
+        ? adVocalReducerRef.current.reducer
+        : null;
+      adVideoRef.current.volume = reducer ? 1 : volume;
+      adVideoRef.current.muted = volume === 0 || (activeVideoAd?.track === "main" && isOriginalAudioMuted);
+      reducer?.setOutputVolume(
+        volume === 0 || (activeVideoAd?.track === "main" && isOriginalAudioMuted) ? 0 : volume,
+      );
+    }
   }, [volume, isOriginalAudioMuted, activeVideoAd]);
 
   const stopCurrentAudio = () => {
@@ -238,6 +347,7 @@ export default function VideoPreview() {
     if (activeVideoAd && adVideo) {
       if (adVideo.paused) {
         resumeAfterAdRef.current = true;
+        void adVocalReducerRef.current?.reducer.resume();
         void adVideo.play();
       } else {
         resumeAfterAdRef.current = false;
@@ -246,6 +356,7 @@ export default function VideoPreview() {
       return;
     }
     if (video.paused) {
+      void vocalReducerRef.current?.resume();
       void video.play();
     } else {
       video.pause();
@@ -262,8 +373,55 @@ export default function VideoPreview() {
     playedAdsRef.current.clear();
     setActiveVideoAdId(null);
     updateProjectTime(0);
+    syncBgm(0, false);
     const video = videoRef.current;
     if (video) video.currentTime = 0;
+  };
+
+  const updateMediaSegments = (mediaTime: number, sourceVideoId: string | undefined, paused: boolean) => {
+    const belongsToSource = (segmentSourceVideoId: string | undefined) =>
+      segmentSourceVideoId === sourceVideoId;
+    const activeSubtitle = segments.find(
+      (segment) =>
+        belongsToSource(segment.sourceVideoId) &&
+        mediaTime >= parseTimeToSeconds(segment.textStart) &&
+        mediaTime <= parseTimeToSeconds(segment.textEnd),
+    );
+    const activeSubtitleId = activeSubtitle?.id ?? null;
+    if (activeSubtitleId !== lastActiveSubtitleId.current) {
+      lastActiveSubtitleId.current = activeSubtitleId;
+      setSegments((prev) =>
+        prev.map((segment) => ({
+          ...segment,
+          status: segment.id === activeSubtitleId ? "active" : segment.status === "active" ? "pending" : segment.status,
+        })),
+      );
+    }
+
+    const activeAudio = segments.find(
+      (segment) =>
+        belongsToSource(segment.sourceVideoId) &&
+        segment.audioStatus === "ready" &&
+        Boolean(segment.audioUrl) &&
+        mediaTime >= parseTimeToSeconds(segment.audioStart) &&
+        mediaTime < parseTimeToSeconds(segment.audioEnd),
+    );
+    const activeAudioId = activeAudio?.id ?? null;
+    if (activeAudioId !== lastActiveAudioId.current) {
+      lastActiveAudioId.current = activeAudioId;
+      stopCurrentAudio();
+
+      if (activeAudio?.audioUrl && !paused) {
+        const audio = new Audio(mediaUrl(activeAudio.audioUrl));
+        const speed = activeAudio.speed || 1;
+        audio.playbackRate = speed;
+        const segmentOffset = Math.max(0, mediaTime - parseTimeToSeconds(activeAudio.audioStart)) * speed;
+        if (segmentOffset > 0) audio.currentTime = segmentOffset;
+        audio.volume = volume;
+        void audio.play().catch(() => {});
+        currentAudioRef.current = audio;
+      }
+    }
   };
 
   const handleTimeUpdate = () => {
@@ -281,51 +439,9 @@ export default function VideoPreview() {
     }
     const projectTime = sourceTimeToTimelineTime(video.currentTime, videoAds.filter((ad) => playedAdsRef.current.has(ad.id)), videoDuration);
     updateProjectTime(projectTime);
+    syncBgm(projectTime, !video.paused);
     video.muted = volume === 0 || isOriginalAudioMuted;
-    const currentAd = undefined;
-
-    const activeSubtitle = currentAd ? undefined : segments.find(
-      (segment) =>
-        video.currentTime >= parseTimeToSeconds(segment.textStart) &&
-        video.currentTime <= parseTimeToSeconds(segment.textEnd),
-    );
-    const activeSubtitleId = activeSubtitle?.id ?? null;
-    if (activeSubtitleId !== lastActiveSubtitleId.current) {
-      lastActiveSubtitleId.current = activeSubtitleId;
-
-      setSegments((prev) =>
-        prev.map((segment) => ({
-          ...segment,
-          status: segment.id === activeSubtitleId ? "active" : segment.status === "active" ? "pending" : segment.status,
-        })),
-      );
-    }
-
-    const activeAudio = currentAd ? undefined : segments.find(
-      (segment) =>
-        segment.audioStatus === "ready" &&
-        Boolean(segment.audioUrl) &&
-        video.currentTime >= parseTimeToSeconds(segment.audioStart) &&
-        video.currentTime < parseTimeToSeconds(segment.audioEnd),
-    );
-    const activeAudioId = activeAudio?.id ?? null;
-    if (activeAudioId !== lastActiveAudioId.current) {
-      lastActiveAudioId.current = activeAudioId;
-      stopCurrentAudio();
-
-      if (activeAudio?.audioUrl && !video.paused) {
-        const audio = new Audio(mediaUrl(activeAudio.audioUrl));
-        const speed = activeAudio.speed || 1;
-        audio.playbackRate = speed;
-        const segmentOffset = Math.max(0, video.currentTime - parseTimeToSeconds(activeAudio.audioStart)) * speed;
-        if (segmentOffset > 0) {
-          audio.currentTime = segmentOffset;
-        }
-        audio.volume = volume;
-        void audio.play().catch(() => {});
-        currentAudioRef.current = audio;
-      }
-    }
+    updateMediaSegments(video.currentTime, undefined, video.paused);
   };
 
   const seek = (event: React.MouseEvent<HTMLDivElement>) => {
@@ -336,35 +452,37 @@ export default function VideoPreview() {
     window.dispatchEvent(new CustomEvent("k2-project-seek", { detail: ratio * timelineDuration }));
   };
 
-  const title = videoFile ? (videoFile.name.length > 30 ? `${videoFile.name.substring(0, 30)}...` : videoFile.name) : "Video Preview";
+  const mainVideoCount = 1 + videoAds.filter((video) => video.track === "main").length;
+  const firstVideoTitle = videoFile ? (videoFile.name.length > 30 ? `${videoFile.name.substring(0, 30)}...` : videoFile.name) : "Video Preview";
+  const title = videoFile && mainVideoCount > 1 ? `${firstVideoTitle} +${mainVideoCount - 1}` : firstVideoTitle;
 
   return (
-    <div className="preview-section p-4 flex flex-col gap-3 shrink-0">
+    <div className="preview-section flex h-full min-h-0 flex-col">
       <input
         ref={videoInputRef}
         type="file"
         accept="video/*"
+        multiple
         className="hidden"
         onChange={(event) => {
-          const file = event.target.files?.[0];
-          if (file) loadVideo(file);
+          const files = Array.from(event.target.files ?? []);
+          if (files.length > 0) void loadVideos(files);
           event.target.value = "";
         }}
       />
-      <div className="flex items-center justify-between mb-1">
-        <h2 title={videoFile?.name} className="text-sm font-semibold text-[var(--text-bright)] flex items-center gap-2 min-w-0">
-          <Film size={16} className="text-[var(--accent-text)]" />
-          {title}
-        </h2>
+      <div className="monitor-heading">
+        <span className="monitor-heading-title"><Film size={14} /> Program monitor</span>
+        <span title={videoFile?.name} className="monitor-media-name">{title}</span>
+        <span className="monitor-format">{videoSize.width > 0 ? `${videoSize.width} × ${videoSize.height}` : "No signal"}</span>
       </div>
 
-      <div ref={canvasRef} className="preview-canvas relative bg-black rounded-[5px] overflow-hidden border border-[var(--border-color)] flex items-center justify-center group">
+      <div className="monitor-stage">
+      <div ref={canvasRef} className="preview-canvas relative min-h-0 flex-1 bg-black overflow-hidden flex items-center justify-center group">
         {videoUrl ? (
           <>
             <video
               ref={videoRef}
               src={videoUrl}
-              loop
               className="w-full h-full object-contain"
               onTimeUpdate={handleTimeUpdate}
               onLoadedMetadata={(event) => {
@@ -373,7 +491,18 @@ export default function VideoPreview() {
               }}
               onEnded={() => {
                 resetCurrentAudio();
-                setIsPlaying(false);
+                const nextVideo = placedVideoAds.find(
+                  (video) => !playedAdsRef.current.has(video.id) && video.start >= videoDuration - 0.05,
+                );
+                if (nextVideo) {
+                  resumeAfterAdRef.current = true;
+                  pendingAdOffsetRef.current = 0;
+                  setActiveVideoAdId(nextVideo.id);
+                  updateProjectTime(nextVideo.timelineStart);
+                } else {
+                  setIsPlaying(false);
+                  bgmAudioRef.current?.pause();
+                }
               }}
               onPlay={() => {
                 setIsPlaying(true);
@@ -403,8 +532,14 @@ export default function VideoPreview() {
                 className="absolute inset-0 w-full h-full object-contain bg-black z-[1] pointer-events-none"
                 playsInline
                 preload="auto"
+                muted={volume === 0 || (activeVideoAd.track === "main" && isOriginalAudioMuted)}
                 onTimeUpdate={(event) => {
-                  updateProjectTime(activeVideoAd.timelineStart + event.currentTarget.currentTime);
+                  const projectTime = activeVideoAd.timelineStart + event.currentTarget.currentTime;
+                  updateProjectTime(projectTime);
+                  syncBgm(projectTime, !event.currentTarget.paused);
+                  if (activeVideoAd.track === "main") {
+                    updateMediaSegments(event.currentTarget.currentTime, activeVideoAd.id, event.currentTarget.paused);
+                  }
                 }}
                 onPlay={() => setIsPlaying(true)}
                 onPause={(event) => {
@@ -413,11 +548,28 @@ export default function VideoPreview() {
                 onEnded={() => {
                   playedAdsRef.current.add(activeVideoAd.id);
                   const shouldResume = resumeAfterAdRef.current;
+                  const nextVideo = placedVideoAds.find(
+                    (video) => !playedAdsRef.current.has(video.id) && Math.abs(video.start - activeVideoAd.start) < 0.001,
+                  );
+                  if (nextVideo) {
+                    pendingAdOffsetRef.current = 0;
+                    setActiveVideoAdId(nextVideo.id);
+                    updateProjectTime(nextVideo.timelineStart);
+                    return;
+                  }
                   setActiveVideoAdId(null);
                   const mainVideo = videoRef.current;
                   if (mainVideo) {
                     mainVideo.currentTime = Math.min(videoDuration, activeVideoAd.start + 0.001);
-                    if (shouldResume) void mainVideo.play().catch(() => {});
+                    if (activeVideoAd.start < videoDuration - 0.001) {
+                      if (shouldResume) void mainVideo.play().catch(() => {});
+                      else setIsPlaying(false);
+                    } else {
+                      resumeAfterAdRef.current = false;
+                      setIsPlaying(false);
+                      updateProjectTime(timelineDuration);
+                      bgmAudioRef.current?.pause();
+                    }
                   }
                 }}
               />
@@ -492,7 +644,7 @@ export default function VideoPreview() {
                   </div>
                 );
               })}
-              {showSubtitles && activeSegment && !activeVideoAd && (
+              {showSubtitles && activeSegment && (!activeVideoAd || activeVideoAd.track === "main") && (
                 <div className="absolute bottom-[7%] left-0 right-0 text-center px-[5%] pointer-events-none z-20">
                   <p className="preview-subtitle font-khmer" style={{ fontSize: subtitleSize }}>
                   {activeSegment.text}
@@ -517,7 +669,7 @@ export default function VideoPreview() {
             type="button"
             className="preview-empty flex flex-col items-center gap-3 px-6 text-center cursor-pointer"
             onClick={() => videoInputRef.current?.click()}
-            aria-label="Load a video"
+            aria-label="Load videos"
           >
             <div className="preview-empty-icon"><Film size={25} strokeWidth={1.5} /></div>
             <div><p className="text-sm font-medium text-slate-300">Your video starts here</p>
@@ -525,8 +677,9 @@ export default function VideoPreview() {
           </button>
         )}
       </div>
+      </div>
 
-      <div className="bg-[var(--bg-base)] p-2 rounded-[5px] border border-[var(--border-color)] shadow-inner flex flex-col gap-1">
+      <div className="monitor-controls flex flex-col gap-1">
         <div className="flex justify-between items-center text-xs font-mono text-[var(--text-secondary)]">
           <span className="text-[var(--accent-text)] font-medium">{secondsToClock(currentTime)}</span>
           <span>{secondsToClock(timelineDuration)}</span>
@@ -546,7 +699,7 @@ export default function VideoPreview() {
               onClick={togglePlay}
               aria-label={isPlaying ? "Pause video" : "Play video"}
               disabled={!videoUrl}
-              className="p-2 rounded-[5px] bg-[var(--bg-hover)] hover:brightness-110 text-[var(--text-primary)] transition-colors disabled:opacity-50"
+              className="monitor-button monitor-button-play"
             >
               {isPlaying ? <Pause size={18} /> : <Play size={18} />}
             </button>
@@ -554,7 +707,7 @@ export default function VideoPreview() {
               onClick={restart}
               aria-label="Restart video"
               disabled={!videoUrl}
-              className="p-2 rounded-[5px] bg-[var(--bg-hover)] hover:brightness-110 text-red-500 transition-colors disabled:opacity-50"
+              className="monitor-button monitor-button-restart"
             >
               <SkipBack size={18} />
             </button>
@@ -563,10 +716,10 @@ export default function VideoPreview() {
             <button
               onClick={toggleShowSubtitles}
               disabled={!videoUrl}
-              className={`p-2 rounded-[5px] transition-colors disabled:opacity-50 ${
+              className={`monitor-button monitor-button-captions ${
                 showSubtitles
-                  ? "text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
-                  : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                  ? "is-active"
+                  : ""
               }`}
               title="Toggle Khmer Subtitles"
             >
@@ -579,17 +732,19 @@ export default function VideoPreview() {
                 min="0"
                 max="1"
                 step="0.05"
-                value={isOriginalAudioMuted ? 0 : volume}
+                value={volume}
                 onChange={(event) => setVolume(parseFloat(event.target.value))}
                 className="w-16 h-1 bg-[var(--border-light)] rounded-[5px] appearance-none cursor-pointer opacity-50 group-hover:opacity-100 transition-opacity"
               />
               <button
-                onClick={() => setVolume((prev) => (prev === 0 ? 1 : 0))}
-                aria-label={volume === 0 ? "Unmute preview" : "Mute preview"}
+                onClick={toggleOriginalAudio}
+                aria-label={isOriginalAudioMuted ? "Unmute video audio" : "Mute video audio"}
+                aria-pressed={isOriginalAudioMuted}
+                title={isOriginalAudioMuted ? "Unmute video audio" : "Mute video audio (background music stays on)"}
                 disabled={!videoUrl}
-                className="p-2 rounded-[5px] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] transition-colors disabled:opacity-50"
+                className={`monitor-button monitor-button-audio ${isOriginalAudioMuted ? "is-muted" : ""}`}
               >
-                {volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
+                {isOriginalAudioMuted ? <VolumeX size={18} /> : <Volume2 size={18} />}
               </button>
             </div>
           </div>

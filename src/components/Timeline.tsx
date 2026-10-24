@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Sparkles, Square, Play, Volume2, VolumeX, Trash2, Video, Clapperboard } from "lucide-react";
+import { AudioLines, Captions, Clock3, Loader2, Music2, Sparkles, Play, Volume2, VolumeX, Trash2, Video, Clapperboard, ZoomIn } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 import { buildTimelineRulerMarks, parseTimeToSeconds, secondsToClock } from "@/lib/time";
 import { mapSourceRangeToTimeline, placeVideoAds, subtractTimeRanges } from "@/lib/video-ads";
@@ -21,16 +21,18 @@ export default function Timeline() {
     selection,
     setSelection,
     isTranscribing,
+    transcriptionProgress,
     startTranscription,
     cancelTranscription,
     isGeneratingAudio,
+    audioGenerationProgress,
     generateSelectedAudio,
     stopAudioGeneration,
     bgm,
     updateBgm,
     removeBgm,
     videoAds,
-    loadVideoAd,
+    loadVideoAds,
     updateVideoAd,
     removeVideoAd,
     clearVideoAds,
@@ -62,6 +64,14 @@ export default function Timeline() {
   );
 
   const placedVideoAds = useMemo(() => placeVideoAds(videoAds, videoDuration), [videoAds, videoDuration]);
+  const placedMainVideos = useMemo(
+    () => placedVideoAds.filter((video) => video.track === "main"),
+    [placedVideoAds],
+  );
+  const placedAdVideos = useMemo(
+    () => placedVideoAds.filter((video) => video.track === "ad"),
+    [placedVideoAds],
+  );
   const adRanges = useMemo(
     () => placedVideoAds.map((ad) => ({ start: ad.timelineStart, end: ad.timelineEnd })),
     [placedVideoAds],
@@ -70,6 +80,17 @@ export default function Timeline() {
     () => subtractTimeRanges(0, timelineDuration, adRanges),
     [adRanges, timelineDuration],
   );
+  const getSegmentRanges = useCallback((segment: SubtitleSegment, start: number, end: number) => {
+    if (segment.sourceVideoId) {
+      const sourceVideo = placedMainVideos.find((video) => video.id === segment.sourceVideoId);
+      if (!sourceVideo) return [];
+      return [{
+        start: sourceVideo.timelineStart + Math.max(0, start),
+        end: sourceVideo.timelineStart + Math.min(sourceVideo.duration, end),
+      }];
+    }
+    return mapSourceRangeToTimeline(start, end, videoAds, videoDuration);
+  }, [placedMainVideos, videoAds, videoDuration]);
 
   const rulerMarks = useMemo(
     () => buildTimelineRulerMarks(timelineDuration, zoom),
@@ -91,13 +112,17 @@ export default function Timeline() {
       event.stopPropagation();
       const container = tracksRef.current;
       if (!container) return;
-      const width = container.clientWidth;
+      const gutter = parseFloat(getComputedStyle(container).getPropertyValue("--timeline-gutter")) || 128;
+      const width = container.clientWidth - gutter;
       if (width === 0) return;
 
       const startX = event.clientX;
       const startY = event.clientY;
       const segment = segments.find((item) => item.id === target.id);
       const videoAd = videoAds.find((item) => item.id === target.id);
+      const segmentDuration = segment?.sourceVideoId
+        ? videoAds.find((video) => video.id === segment.sourceVideoId)?.sourceDuration ?? videoDuration
+        : videoDuration;
       const snapshot = segments.map((item) => ({ ...item }));
 
       const startValue =
@@ -147,9 +172,9 @@ export default function Timeline() {
             newEnd -= newStart;
             newStart = 0;
           }
-          if (newEnd > videoDuration) {
-            newStart -= newEnd - videoDuration;
-            newEnd = videoDuration;
+          if (newEnd > segmentDuration) {
+            newStart -= newEnd - segmentDuration;
+            newEnd = segmentDuration;
           }
           newStart = Math.max(0, newStart);
 
@@ -164,7 +189,7 @@ export default function Timeline() {
             });
           }
         } else if (mode === "resize-right") {
-          const newEnd = Math.max(origStart + 0.1, Math.min(videoDuration, origEnd + deltaSeconds));
+          const newEnd = Math.max(origStart + 0.1, Math.min(segmentDuration, origEnd + deltaSeconds));
           if (target.type === "audio") {
             updateSegment(target.id, { audioEnd: newEnd.toFixed(2) });
           } else {
@@ -208,12 +233,13 @@ export default function Timeline() {
   };
 
   const seekTo = (event: React.MouseEvent) => {
-    if ((event.target as HTMLElement).closest(".track-block")) return;
+    if ((event.target as HTMLElement).closest(".track-block, .timeline-track-label")) return;
     const container = tracksRef.current;
     const video = document.querySelector("video");
     if (!container || !video || timelineDuration <= 0) return;
     const rect = container.getBoundingClientRect();
-    const time = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) * timelineDuration;
+    const gutter = parseFloat(getComputedStyle(container).getPropertyValue("--timeline-gutter")) || 128;
+    const time = Math.max(0, Math.min(1, (event.clientX - rect.left - gutter) / (rect.width - gutter))) * timelineDuration;
     window.dispatchEvent(new CustomEvent("k2-project-seek", { detail: time }));
   };
 
@@ -223,11 +249,12 @@ export default function Timeline() {
       const segmentStart = parseTimeToSeconds(segment.textStart);
       const segmentEnd = parseTimeToSeconds(segment.textEnd);
       const selected = selection.includes(`text-${segment.id}`);
-      return mapSourceRangeToTimeline(segmentStart, segmentEnd, videoAds, videoDuration).map((visible, fragmentIndex) => (
+      const ranges = getSegmentRanges(segment, segmentStart, segmentEnd);
+      return ranges.map((visible, fragmentIndex) => (
         <div
           key={`${segment.id}-${fragmentIndex}`}
-          className={`track-block absolute rounded-[5px] border text-[10px] text-white px-2 flex items-center overflow-hidden whitespace-nowrap font-khmer cursor-move select-none ${
-            selected ? "bg-[var(--accent-primary)] border-white/60" : "bg-indigo-600/70 border-[var(--border-light)]"
+          className={`track-block timeline-clip timeline-clip-subtitle font-khmer ${
+            selected ? "timeline-clip-selected" : ""
           }`}
           style={{ left: `${(visible.start / timelineDuration) * 100}%`, width: `${Math.max(((visible.end - visible.start) / timelineDuration) * 100, 0.15)}%`, top: 4, bottom: 4 }}
           title={`${segment.text} · shifted around inserted video ads`}
@@ -236,9 +263,9 @@ export default function Timeline() {
           }}
         >
           {segment.text}
-          {Math.abs(visible.end - segmentEnd) < 0.001 && (
+          {fragmentIndex === ranges.length - 1 && (
             <div
-              className="absolute right-0 top-0 bottom-0 w-2 cursor-e-resize hover:bg-white/40 z-30 transition-colors"
+              className="timeline-clip-resize"
               onMouseDown={(event) => beginDrag(event, { type: "text", id: segment.id }, "resize-right", "t1")}
             />
           )}
@@ -251,22 +278,23 @@ export default function Timeline() {
       if (videoDuration <= 0 || segment.audioStatus === "idle") return null;
       const segmentStart = parseTimeToSeconds(segment.audioStart);
       const segmentEnd = parseTimeToSeconds(segment.audioEnd);
-      return mapSourceRangeToTimeline(segmentStart, segmentEnd, videoAds, videoDuration).map((visible, fragmentIndex) => (
+      const ranges = getSegmentRanges(segment, segmentStart, segmentEnd);
+      return ranges.map((visible, fragmentIndex) => (
         <div
           key={`audio-${segment.id}-${fragmentIndex}`}
-          className={`track-block absolute rounded-[5px] border text-[10px] text-white px-2 flex items-center overflow-hidden whitespace-nowrap cursor-move select-none ${
+          className={`track-block timeline-clip timeline-clip-audio ${
             segment.audioStatus === "generating"
-              ? "bg-[var(--accent-primary)] bg-opacity-50 animate-pulse"
-              : "bg-emerald-600/70 border-[var(--border-light)]"
+              ? "timeline-clip-generating animate-pulse"
+              : ""
           }`}
           style={{ left: `${(visible.start / timelineDuration) * 100}%`, width: `${Math.max(((visible.end - visible.start) / timelineDuration) * 100, 0.15)}%`, top: 4, bottom: 4 }}
           onMouseDown={(event) => beginDrag(event, { type: "audio", id: segment.id }, "move", "a1")}
         >
           {segment.audioStatus === "generating" && <Loader2 size={12} className="mr-1 animate-spin" />}
           <span className="font-mono text-[9px]">{(segment.speed || 1).toFixed(1)}x</span>
-          {Math.abs(visible.end - segmentEnd) < 0.001 && (
+          {fragmentIndex === ranges.length - 1 && (
             <div
-              className="absolute right-0 top-0 bottom-0 w-2 cursor-e-resize hover:bg-white/40 z-30 transition-colors"
+              className="timeline-clip-resize"
               onMouseDown={(event) => beginDrag(event, { type: "audio", id: segment.id }, "resize-right", "a1")}
             />
           )}
@@ -276,27 +304,42 @@ export default function Timeline() {
 
   return (
     <div className="timeline-panel studio-panel flex flex-col shrink-0 z-20 overflow-hidden">
-      <div className="timeline-toolbar flex flex-wrap gap-3 items-center justify-between px-2 py-2 border-b border-[var(--border-color)] shrink-0">
-        <div className="flex items-center gap-4 text-xs">
-          <span className="font-semibold text-[var(--text-bright)]">Timeline</span>
-          <span className="text-[10px] font-mono text-[var(--text-muted)]">{secondsToClock(timelineDuration)}</span>
-          <div className="h-4 w-px bg-[var(--border-light)]" />
-          <div className="flex items-center gap-2">
-            <span className="text-[var(--text-secondary)]">Zoom:</span>
+      <div className="timeline-toolbar shrink-0">
+        <div className="timeline-toolbar-main">
+          <div className="timeline-heading">
+            <span className="timeline-heading-icon"><Clapperboard size={15} /></span>
+            <div>
+              <strong>Timeline</strong>
+              <span>{segments.length} subtitle{segments.length === 1 ? "" : "s"} · {videoAds.length + (videoUrl ? 1 : 0)} video clip{videoAds.length + (videoUrl ? 1 : 0) === 1 ? "" : "s"}</span>
+            </div>
+          </div>
+
+          <div className="timeline-status">
+            <Clock3 size={13} />
+            <span className="timeline-current-time">{secondsToClock(playhead)}</span>
+            <span className="timeline-time-divider">/</span>
+            <span>{secondsToClock(timelineDuration)}</span>
+          </div>
+
+          <div className="timeline-control-group">
+            <ZoomIn size={13} />
+            <span>Zoom</span>
             <input
               type="range"
               aria-label="Timeline zoom"
               min="100"
               max="1000"
-              className="w-24"
+              className="timeline-zoom"
               value={zoom}
               onChange={(event) => setZoom(Number(event.target.value))}
             />
-            <span className="text-[10px] text-[var(--text-muted)] font-mono w-8">{zoom}%</span>
+            <output>{zoom}%</output>
           </div>
+
           {selectedSegments.length > 0 && (
-            <div className="flex items-center gap-2 ml-2 pl-4 border-l border-[var(--border-light)]">
-              <span className="text-[var(--text-secondary)] font-medium">Speed:</span>
+            <div className="timeline-control-group timeline-speed-control">
+              <AudioLines size={13} />
+              <span>Speed</span>
               <input
                 type="number"
                 step="0.1"
@@ -304,92 +347,112 @@ export default function Timeline() {
                 max="2.5"
                 value={selectedSegments[0]?.speed || 1}
                 onChange={(event) => applySpeed(parseFloat(event.target.value))}
-                className="bg-[var(--bg-base)] border border-[var(--border-light)] text-[var(--text-primary)] px-2 py-0.5 rounded-[5px] text-xs w-14 outline-none focus:border-[var(--accent-primary)] text-center"
+                className="timeline-speed-input"
               />
-              <span className="text-[var(--text-muted)] font-mono">x</span>
               {selectedSegments.length > 1 && (
-                <span className="text-[10px] text-[var(--accent-text)] ml-1">({selectedSegments.length} items)</span>
+                <span className="timeline-selection-count">{selectedSegments.length} selected</span>
               )}
             </div>
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="timeline-actions">
           <input
             ref={videoAdInputRef}
             type="file"
             accept="video/*,.mp4,.m4v,.mov,.webm,.avi,.mkv"
+            multiple
             className="hidden"
             onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) void loadVideoAd(file, playhead);
+              const files = Array.from(event.target.files ?? []);
+              if (files.length > 0) void loadVideoAds(files, playhead);
               event.target.value = "";
             }}
           />
           <button
             onClick={() => videoAdInputRef.current?.click()}
             disabled={!videoUrl || isTranscribing}
-            className="px-3 py-1.5 rounded-[5px] text-xs transition-colors shadow-lg flex items-center gap-2 disabled:opacity-50 text-white bg-emerald-600 hover:brightness-110"
+            className="timeline-action timeline-action-video"
           >
-            <Clapperboard size={18} />Video Ads
+            <Clapperboard size={15} /><span>Video Ads</span>
           </button>
           <button
+            type="button"
             onClick={() => (isTranscribing ? cancelTranscription() : void startTranscription())}
             disabled={!isTranscribing && !videoUrl}
-            className={`px-3 py-1.5 rounded-[5px] text-xs transition-colors shadow-lg flex items-center gap-2 disabled:opacity-50 text-white ${
-              isTranscribing ? "bg-red-600 hover:brightness-110" : "bg-emerald-600 hover:brightness-110"
-            }`}
+            className={`timeline-action timeline-action-transcribe ${isTranscribing ? "timeline-action-running" : ""}`}
+            data-busy={isTranscribing}
+            aria-busy={isTranscribing}
+            aria-label={isTranscribing ? "Stop transcription" : "Transcribe video"}
+            title={isTranscribing ? "Transcribing… Click to stop" : "Transcribe video"}
           >
-            {isTranscribing ? <Square size={18} className="fill-current" /> : <Sparkles size={18} />}
-            {isTranscribing ? "Stop Transcribing" : "Transcribe"}
+            {isTranscribing ? (
+              <span className="timeline-loading-indicator" aria-hidden="true"><Loader2 size={16} className="timeline-loader-icon" /></span>
+            ) : <Sparkles size={15} />}
+            <span aria-live="polite">{isTranscribing
+              ? `Transcribing ${transcriptionProgress.completed}/${transcriptionProgress.total}`
+              : "Transcribe"}</span>
           </button>
           <button
+            type="button"
             onClick={() => (isGeneratingAudio ? stopAudioGeneration() : void generateSelectedAudio())}
-            disabled={!isGeneratingAudio && selectedSegments.length === 0}
-            className={`px-3 py-1.5 rounded-[5px] text-xs transition-colors shadow-lg flex items-center gap-2 disabled:opacity-50 text-white ${
-              isGeneratingAudio ? "bg-red-600 hover:brightness-110" : "bg-[var(--accent-primary)] hover:brightness-110"
-            }`}
+            disabled={!isGeneratingAudio && segments.length === 0}
+            className={`timeline-action timeline-action-generate ${isGeneratingAudio ? "timeline-action-running" : ""}`}
+            data-busy={isGeneratingAudio}
+            aria-busy={isGeneratingAudio}
+            aria-label={isGeneratingAudio ? "Stop audio generation" : selectedSegments.length > 0 ? "Generate selected audio" : "Generate all audio"}
+            title={isGeneratingAudio ? "Generating audio… Click to stop" : selectedSegments.length > 0 ? "Generate selected audio" : "Generate all audio"}
           >
-            {isGeneratingAudio ? <Square size={18} className="fill-current" /> : <Play size={18} />}
-            {isGeneratingAudio ? "Stop Generation" : "Generate Audio"}
+            {isGeneratingAudio ? (
+              <span className="timeline-loading-indicator" aria-hidden="true"><Loader2 size={16} className="timeline-loader-icon" /></span>
+            ) : <Play size={15} />}
+            <span aria-live="polite">{isGeneratingAudio
+              ? `Generating ${audioGenerationProgress.completed}/${audioGenerationProgress.total}`
+              : selectedSegments.length > 0 ? "Generate Audio" : "Generate All Audio"}</span>
           </button>
         </div>
       </div>
 
       <div className="timeline-tracks overflow-auto bg-[var(--bg-base)] custom-scrollbar relative">
         <div className="h-full relative min-w-full" style={{ width: `${zoom}%` }} ref={tracksRef} onMouseDown={seekTo}>
-          <div className="absolute top-0 left-0 right-0 h-6 border-b border-[var(--border-color)] bg-[var(--bg-panel)] pointer-events-none z-10 ruler-bg">
-            {rulerMarks.map((mark) => (
-              <div
-                key={mark}
-                className="absolute bottom-0 h-2 border-l border-[var(--border-light)] text-[9px] text-[var(--text-muted)] font-mono"
-                style={{ left: timelineDuration > 0 ? `${(mark / timelineDuration) * 100}%` : "0%" }}
-              >
-                <span className="absolute -top-4 -left-3 select-none">{secondsToClock(mark)}</span>
-              </div>
-            ))}
+          <div className="timeline-ruler">
+            <div className="timeline-ruler-gutter"><span>TRACKS</span></div>
+            <div className="timeline-ruler-scale ruler-bg">
+              {rulerMarks.map((mark) => (
+                <div
+                  key={mark}
+                  className="timeline-ruler-mark"
+                  style={{ left: timelineDuration > 0 ? `${(mark / timelineDuration) * 100}%` : "0%" }}
+                >
+                  <span>{secondsToClock(mark)}</span>
+                </div>
+              ))}
+            </div>
           </div>
 
-          <div
-            className="absolute top-0 bottom-0 w-px bg-red-500 z-30 pointer-events-none"
-            style={{ left: timelineDuration > 0 ? `${(playhead / timelineDuration) * 100}%` : "0%" }}
-          >
-            <div className="absolute -top-1 -left-1.5 w-0 h-0 border-l-[6px] border-r-[6px] border-t-[8px] border-transparent border-t-red-500" />
+          <div className="timeline-playhead-area">
+            <div
+              className="timeline-playhead"
+              style={{ left: timelineDuration > 0 ? `${(playhead / timelineDuration) * 100}%` : "0%" }}
+            >
+              <div className="timeline-playhead-handle" />
+            </div>
           </div>
 
-          <div className="pt-8 px-2 pb-4 flex flex-col gap-2 relative z-20 min-h-full">
+          <div className="timeline-lanes">
             {videoUrl && (
               <div
-                className="bg-[var(--bg-panel)] rounded-[5px] border border-[var(--border-color)] flex items-center relative group shrink-0"
+                className="timeline-track timeline-track-video group"
                 style={{ height: heights.v1 }}
               >
-                <div className="absolute left-2 text-[10px] text-[var(--text-secondary)] font-medium z-30 bg-[var(--bg-base)] px-1 rounded-[5px] shadow-md flex items-center gap-1">
-                  V1 <Video size={10} />
+                <div className="timeline-track-label timeline-track-label-video">
+                  <Video size={12} /><strong>V1</strong><span>Main video</span>
                 </div>
-                {mainVideoSlices.map((slice, index) => (
+                <div className="timeline-track-content">
+                  {mainVideoSlices.map((slice, index) => (
                   <div
                     key={`${slice.start}-${slice.end}`}
-                    className="track-block absolute rounded-[5px] border border-sky-400/40 bg-sky-700/65 text-[10px] text-white px-2 flex items-center overflow-hidden whitespace-nowrap select-none"
+                    className="track-block timeline-clip timeline-clip-main"
                     style={{
                       left: `${(slice.start / timelineDuration) * 100}%`,
                       width: `${((slice.end - slice.start) / timelineDuration) * 100}%`,
@@ -400,36 +463,67 @@ export default function Timeline() {
                   >
                     <span className="truncate">{index === 0 ? videoFile?.name || "Main video" : "Main video"}</span>
                   </div>
-                ))}
+                  ))}
+                  {placedMainVideos.map((video) => (
+                  <div
+                    key={video.id}
+                    className="track-block timeline-clip timeline-clip-main timeline-clip-main-secondary"
+                    style={{
+                      left: `${(video.timelineStart / timelineDuration) * 100}%`,
+                      width: `${Math.max((video.duration / timelineDuration) * 100, 0.5)}%`,
+                      top: 4,
+                      bottom: 4,
+                    }}
+                    title={`${video.name} · ${secondsToClock(video.duration)}`}
+                  >
+                    <Video size={11} className="shrink-0" />
+                    <span className="truncate pr-6">{video.name}</span>
+                    <button
+                      type="button"
+                      className="timeline-clip-remove"
+                      aria-label={`Remove ${video.name}`}
+                      title="Remove main video"
+                      onMouseDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        removeVideoAd(video.id);
+                      }}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                  ))}
+                </div>
                 <div
-                  className="absolute bottom-0 left-0 right-0 h-1 cursor-s-resize hover:bg-[var(--accent-primary)] z-40 transition-colors"
+                  className="timeline-track-resize"
                   onMouseDown={(event) => beginDrag(event, { type: "video-ad", id: videoAds[0]?.id || "__track__" }, "resize-track", "v1")}
                 />
               </div>
             )}
 
-            {videoAds.length > 0 && (
+            {placedAdVideos.length > 0 && (
               <div
-                className="bg-[var(--bg-panel)] rounded-[5px] border border-[var(--border-color)] flex items-center relative group shrink-0"
+                className="timeline-track timeline-track-ad group"
                 style={{ height: heights.v2 }}
               >
-                <div className="absolute left-2 text-[10px] text-[var(--text-secondary)] font-medium z-30 bg-[var(--bg-base)] px-1 rounded-[5px] shadow-md flex items-center gap-1">
-                  V2 Ads
+                <div className="timeline-track-label timeline-track-label-ad">
+                  <Clapperboard size={12} /><strong>V2</strong><span>Video ads</span>
                   <button
                     onClick={(event) => {
                       event.stopPropagation();
                       clearVideoAds();
                     }}
-                    className="hover:text-red-500 text-[var(--text-muted)] transition-colors"
+                    className="timeline-track-action hover:text-red-500"
                     title="Remove all video ads"
                   >
                     <Trash2 size={10} />
                   </button>
                 </div>
-                {timelineDuration > 0 && placedVideoAds.map((videoAd) => (
+                <div className="timeline-track-content">
+                  {timelineDuration > 0 && placedAdVideos.map((videoAd) => (
                     <div
                       key={videoAd.id}
-                      className="track-block absolute rounded-[5px] border text-[10px] text-white px-2 flex items-center gap-1.5 overflow-hidden whitespace-nowrap bg-orange-600/80 border-orange-300/50 cursor-move select-none"
+                      className="track-block timeline-clip timeline-clip-ad"
                       style={{
                         left: `${(videoAd.timelineStart / timelineDuration) * 100}%`,
                         width: `${Math.max((videoAd.duration / timelineDuration) * 100, 0.5)}%`,
@@ -443,7 +537,7 @@ export default function Timeline() {
                       <span className="truncate pr-6">{videoAd.name}</span>
                       <button
                         type="button"
-                        className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center rounded-[5px] bg-black/35 text-white/80 hover:bg-red-600 hover:text-white z-40"
+                        className="timeline-clip-remove"
                         aria-label={`Remove ${videoAd.name}`}
                         title="Remove video ad"
                         onMouseDown={(event) => event.stopPropagation()}
@@ -455,24 +549,25 @@ export default function Timeline() {
                         <Trash2 size={11} />
                       </button>
                       <div
-                        className="absolute right-0 top-0 bottom-0 w-2 cursor-e-resize hover:bg-white/40 z-30 transition-colors"
+                        className="timeline-clip-resize"
                         onMouseDown={(event) => beginDrag(event, { type: "video-ad", id: videoAd.id }, "resize-right", "v2")}
                       />
                     </div>
                   ))}
+                </div>
                 <div
-                  className="absolute bottom-0 left-0 right-0 h-1 cursor-s-resize hover:bg-[var(--accent-primary)] z-40 transition-colors"
-                  onMouseDown={(event) => beginDrag(event, { type: "video-ad", id: videoAds[0].id }, "resize-track", "v2")}
+                  className="timeline-track-resize"
+                  onMouseDown={(event) => beginDrag(event, { type: "video-ad", id: placedAdVideos[0].id }, "resize-track", "v2")}
                 />
               </div>
             )}
 
             <div
-              className="bg-[var(--bg-panel)] rounded-[5px] border border-[var(--border-color)] flex items-center relative group shrink-0"
+              className="timeline-track timeline-track-subtitle group"
               style={{ height: heights.t1 }}
             >
-              <div className="absolute left-2 text-[10px] text-[var(--text-secondary)] font-medium z-30 bg-[var(--bg-base)] px-1 rounded-[5px] shadow-md flex items-center gap-1">
-                T1
+              <div className="timeline-track-label timeline-track-label-subtitle">
+                <Captions size={12} /><strong>T1</strong><span>Khmer subtitles</span>
                 <button
                   onClick={(event) => {
                     event.stopPropagation();
@@ -481,25 +576,25 @@ export default function Timeline() {
                       setSegments([]);
                     }
                   }}
-                  className="hover:text-red-500 text-[var(--text-muted)] transition-colors"
+                  className="timeline-track-action hover:text-red-500"
                   title="Clear T1 subtitle track"
                 >
                   <Trash2 size={10} />
                 </button>
               </div>
-              {renderTextBlocks()}
+              <div className="timeline-track-content">{renderTextBlocks()}</div>
               <div
-                className="absolute bottom-0 left-0 right-0 h-1 cursor-s-resize hover:bg-[var(--accent-primary)] z-40 transition-colors"
+                className="timeline-track-resize"
                 onMouseDown={(event) => beginDrag(event, { type: "text", id: "__track__" }, "resize-track", "t1")}
               />
             </div>
 
             <div
-              className="bg-[var(--bg-panel)] rounded-[5px] border border-[var(--border-color)] flex items-center relative group shrink-0"
+              className="timeline-track timeline-track-audio group"
               style={{ height: heights.a1 }}
             >
-              <div className="absolute left-2 text-[10px] text-[var(--text-secondary)] font-medium z-30 bg-[var(--bg-base)] px-1 rounded-[5px] shadow-md flex items-center gap-1">
-                A1
+              <div className="timeline-track-label timeline-track-label-audio">
+                <AudioLines size={12} /><strong>A1</strong><span>Generated voice</span>
                 <button
                   onClick={(event) => {
                     event.stopPropagation();
@@ -516,32 +611,32 @@ export default function Timeline() {
                       );
                     }
                   }}
-                  className="hover:text-red-500 text-[var(--text-muted)] transition-colors"
+                  className="timeline-track-action hover:text-red-500"
                   title="Clear A1 audio track"
                 >
                   <Trash2 size={10} />
                 </button>
               </div>
-              {renderAudioBlocks()}
+              <div className="timeline-track-content">{renderAudioBlocks()}</div>
               <div
-                className="absolute bottom-0 left-0 right-0 h-1 cursor-s-resize hover:bg-[var(--accent-primary)] z-40 transition-colors"
+                className="timeline-track-resize"
                 onMouseDown={(event) => beginDrag(event, { type: "audio", id: "__track__" }, "resize-track", "a1")}
               />
             </div>
 
             {bgm.src && (
               <div
-                className="bg-[var(--bg-panel)] rounded-[5px] border border-[var(--border-color)] flex items-center relative group shrink-0"
+                className="timeline-track timeline-track-bgm group"
                 style={{ height: heights.a2 }}
               >
-                <div className="absolute left-2 text-[10px] text-[var(--text-secondary)] font-medium z-30 bg-[var(--bg-base)] px-1 rounded-[5px] shadow-md flex items-center gap-1">
-                  A2
+                <div className="timeline-track-label timeline-track-label-bgm">
+                  <Music2 size={12} /><strong>A2</strong><span>Background music</span>
                   <button
                     onClick={(event) => {
                       event.stopPropagation();
                       updateBgm({ isMuted: !bgm.isMuted });
                     }}
-                    className="hover:text-[var(--text-bright)]"
+                    className="timeline-track-action hover:text-[var(--text-bright)]"
                     title={bgm.isMuted ? "Unmute BGM" : "Mute BGM"}
                   >
                     {bgm.isMuted ? <VolumeX size={10} className="text-red-400" /> : <Volume2 size={10} />}
@@ -551,15 +646,16 @@ export default function Timeline() {
                       event.stopPropagation();
                       if (window.confirm("Remove background music track?")) removeBgm();
                     }}
-                    className="hover:text-red-500 text-[var(--text-muted)] transition-colors"
+                    className="timeline-track-action hover:text-red-500"
                     title="Remove A2 BGM track"
                   >
                     <Trash2 size={10} />
                   </button>
                 </div>
-                {timelineDuration > 0 && (
+                <div className="timeline-track-content">
+                  {timelineDuration > 0 && (
                   <div
-                    className="track-block absolute rounded-[5px] border text-[10px] text-white px-2 flex items-center overflow-hidden whitespace-nowrap bg-purple-600/70 border-[var(--border-light)] cursor-move select-none"
+                    className="track-block timeline-clip timeline-clip-bgm"
                     style={{
                       left: `${(bgm.start / timelineDuration) * 100}%`,
                       width: `${Math.max(((bgm.duration || timelineDuration - bgm.start) / timelineDuration) * 100, 1)}%`,
@@ -570,9 +666,10 @@ export default function Timeline() {
                   >
                     {bgm.name}
                   </div>
-                )}
+                  )}
+                </div>
                 <div
-                  className="absolute bottom-0 left-0 right-0 h-1 cursor-s-resize hover:bg-[var(--accent-primary)] z-40 transition-colors"
+                  className="timeline-track-resize"
                   onMouseDown={(event) => beginDrag(event, { type: "bgm", id: "bgm" }, "resize-track", "a2")}
                 />
               </div>

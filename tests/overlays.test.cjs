@@ -85,6 +85,7 @@ test("render API places logo and banner correctly, retains transparency and audi
     { width: 320, height: 180, logo: false, banner: false, videoAd: true, muted: false },
     { width: 320, height: 180, logo: false, banner: false, multiVideoAds: true, muted: true },
     { width: 320, height: 180, logo: false, banner: false, muted: false, blur: true },
+    { width: 320, height: 180, logo: false, banner: false, muted: false, vocalReduction: true },
   ]) {
     const { width, height } = scenario;
     const video = path.join(root, "video.mp4");
@@ -106,6 +107,7 @@ test("render API places logo and banner correctly, retains transparency and audi
     form.append("data", JSON.stringify({
       exportPath: path.join(root, "exports"), outputFileName: "result.mp4",
       isOriginalAudioMuted: scenario.muted,
+      vocalReductionStrength: scenario.vocalReduction ? 0.85 : 0,
       audioTracks: scenario.mix ? [{ file: "/api/audio/voice.wav", start: 0, speed: 1 }] : [],
       bgmTrack: scenario.mix ? { start: 0, volume: 0.2, isMuted: false } : null,
       blurBoxes: scenario.blur ? [{ id: "blur-1", x: 0.35, y: 0.25, width: 0.3, height: 0.25 }] : [],

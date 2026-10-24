@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import {
   Settings,
   X,
@@ -14,24 +14,22 @@ import {
   RotateCcw,
   ShieldCheck,
   HardDrive,
+  Moon,
+  Sun,
+  Monitor,
 } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 import { GEMINI_MODELS } from "@/lib/voices";
-import type { ThemeColors } from "@/lib/types";
 
 type SettingsPage = "transcription" | "api-keys" | "appearance" | "files";
 
-const COLOR_FIELDS: { key: keyof ThemeColors; label: string }[] = [
-  { key: "bgBase", label: "Background" },
-  { key: "bgPanel", label: "Panels" },
-  { key: "accentPrimary", label: "Accent" },
-  { key: "textPrimary", label: "Text" },
-];
+const ACCENT_COLORS = ["#10b981", "#8b5cf6", "#06b6d4", "#3b82f6", "#f59e0b", "#ec4899"];
 
 export default function SettingsModal() {
   const {
     settingsOpen, setSettingsOpen, settings, setModel, setTempPath, setExportPath,
-    addApiKey, removeApiKey, isDark, theme, updateThemeColor, resetTheme,
+    addApiKey, removeApiKey, isDark, theme, themeMode, setThemeMode,
+    updateThemeColor, resetTheme, glassBlur, setGlassBlur, reduceMotion, setReduceMotion,
   } = useApp();
 
   const [apiKeyInput, setApiKeyInput] = useState("");
@@ -169,30 +167,84 @@ export default function SettingsModal() {
             )}
 
             {activePage === "appearance" && (
-              <section className="settings-section">
+              <section className="settings-section appearance-settings">
                 <div className="settings-section-heading">
                   <span className="settings-section-icon"><Palette /></span>
                   <div>
-                    <h3 className="settings-section-title">Appearance</h3>
-                    <p className="settings-section-copy">Tune the colors for your {isDark ? "dark" : "light"} workspace.</p>
+                    <h3 className="settings-section-title">Theme &amp; appearance</h3>
+                    <p className="settings-section-copy">Changes preview instantly across the editor.</p>
                   </div>
-                  <span className="studio-badge ml-auto">{isDark ? "Dark" : "Light"}</span>
                 </div>
-                <div className="settings-theme-preview" style={{ background: theme.bgBase }}>
-                  <span style={{ background: theme.bgPanel }} />
-                  <span style={{ background: theme.accentPrimary }} />
-                  <span style={{ background: theme.textPrimary }} />
-                  <p>Live theme preview</p>
-                </div>
-                <div className="settings-color-grid">
-                  {COLOR_FIELDS.map((field) => (
-                    <label key={field.key} className="color-swatch">
-                      <input type="color" value={theme[field.key]} onChange={(event) => updateThemeColor(field.key, event.target.value)} aria-label={`${field.label} color`} />
-                      <span className="flex flex-col gap-0.5 min-w-0"><span className="text-[11px] text-[var(--text-secondary)]">{field.label}</span><span className="text-[10px] font-mono uppercase text-[var(--text-muted)]">{theme[field.key]}</span></span>
-                    </label>
+
+                <div className="appearance-mode-grid" aria-label="Color theme">
+                  {([
+                    { id: "dark", label: "Dark", icon: Moon },
+                    { id: "light", label: "Light", icon: Sun },
+                    { id: "system", label: "System", icon: Monitor },
+                  ] as const).map(({ id, label, icon: Icon }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className="appearance-mode-card"
+                      data-active={themeMode === id}
+                      aria-pressed={themeMode === id}
+                      onClick={() => setThemeMode(id)}
+                    >
+                      <span className={`appearance-mode-preview appearance-mode-${id}`}><Icon size={14} /></span>
+                      <strong>{label}</strong>
+                    </button>
                   ))}
                 </div>
-                <button onClick={resetTheme} className="settings-reset-button"><RotateCcw size={12} /> Restore default colors</button>
+
+                <div className="appearance-block">
+                  <div className="appearance-block-heading">
+                    <label>Accent color</label>
+                    <button type="button" onClick={resetTheme} className="settings-reset-button"><RotateCcw size={11} /> Reset</button>
+                  </div>
+                  <div className="appearance-accents" aria-label="Accent color">
+                    {ACCENT_COLORS.map((color) => (
+                      <button
+                        key={color}
+                        type="button"
+                        className="appearance-accent"
+                        data-active={theme.accentPrimary.toLowerCase() === color}
+                        style={{ backgroundColor: color }}
+                        onClick={() => updateThemeColor("accentPrimary", color)}
+                        aria-label={`Use accent color ${color}`}
+                        aria-pressed={theme.accentPrimary.toLowerCase() === color}
+                      ><Check size={13} /></button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="appearance-blur-control">
+                  <div>
+                    <label htmlFor="glass-blur">Glass blur intensity</label>
+                    <span>Live backdrop preview</span>
+                  </div>
+                  <input
+                    id="glass-blur"
+                    type="range"
+                    min="0"
+                    max="24"
+                    value={glassBlur}
+                    onChange={(event) => setGlassBlur(Number(event.target.value))}
+                    style={{ "--range-progress": `${(glassBlur / 24) * 100}%` } as CSSProperties}
+                  />
+                  <output htmlFor="glass-blur">{glassBlur}px</output>
+                </div>
+
+                <div className="appearance-glass-preview">
+                  <div style={{ backdropFilter: `blur(${glassBlur}px)` }}>
+                    <span>Glassmorphism preview</span>
+                    <strong>K2 Creative Workspace</strong>
+                  </div>
+                </div>
+
+                <div className="appearance-motion-row">
+                  <div><strong>Reduce motion</strong><span>Disable interface transitions and animated effects.</span></div>
+                  <button type="button" role="switch" aria-checked={reduceMotion} className="appearance-switch" data-active={reduceMotion} onClick={() => setReduceMotion(!reduceMotion)}><span /></button>
+                </div>
               </section>
             )}
 
