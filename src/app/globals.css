@@ -462,6 +462,7 @@ body {
 .timeline-clip-main-secondary { background: linear-gradient(135deg, rgb(2 132 199 / 94%), rgb(8 145 178 / 82%)); }
 .timeline-clip-ad { border-color: rgb(253 186 116 / 58%); background: linear-gradient(135deg, rgb(234 88 12 / 92%), rgb(217 119 6 / 85%)); }
 .timeline-clip-subtitle { border-color: rgb(165 180 252 / 48%); background: linear-gradient(135deg, rgb(79 70 229 / 88%), rgb(99 102 241 / 74%)); }
+.timeline-clip-transcription-result { animation: timelineResultReveal 420ms ease-out both; }
 .timeline-clip-audio { border-color: rgb(110 231 183 / 48%); background-color: rgb(5 150 105 / 88%); background-image: repeating-linear-gradient(90deg, transparent 0 3px, rgb(255 255 255 / 14%) 3px 4px, transparent 4px 7px); }
 .timeline-clip-bgm { border-color: rgb(216 180 254 / 48%); background-color: rgb(126 34 206 / 86%); background-image: repeating-linear-gradient(90deg, transparent 0 5px, rgb(255 255 255 / 12%) 5px 6px, transparent 6px 10px); }
 .timeline-clip-selected { border-color: rgb(255 255 255 / 82%); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-primary), transparent 55%), 0 3px 10px rgb(0 0 0 / 28%); }
@@ -471,6 +472,10 @@ body {
 .timeline-clip-remove:hover { color: white; background: #dc2626; }
 .timeline-clip-resize { position: absolute; z-index: 30; top: 0; right: 0; bottom: 0; width: 7px; cursor: e-resize; transition: background-color 140ms ease; }
 .timeline-clip-resize:hover { background: rgb(255 255 255 / 32%); }
+@keyframes timelineResultReveal {
+  from { opacity: 0; filter: brightness(1.7); transform: translateY(4px); }
+  to { opacity: 1; filter: brightness(1); transform: translateY(0); }
+}
 .dialog-backdrop { padding: 24px; background: rgb(3 7 14 / 65%); backdrop-filter: blur(var(--glass-blur, 8px)); }
 .studio-dialog { width: min(640px, 100%); max-height: calc(100dvh - 48px); border-radius: 5px; box-shadow: 0 24px 100px rgb(0 0 0 / 35%); }
 .settings-dialog { width: min(720px, 100%); max-height: min(560px, calc(100dvh - 48px)); }

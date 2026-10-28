@@ -1,3 +1,5 @@
+import { VOCAL_HIGH_CUT_HZ, VOCAL_LOW_CUT_HZ, vocalReductionGains } from "../../electron/vocal-reduction";
+
 export interface VocalReducer {
   setStrength: (strength: number) => void;
   setOutputVolume: (volume: number) => void;
@@ -7,8 +9,8 @@ export interface VocalReducer {
 
 /**
  * Builds a mid/side vocal-reduction graph around a media element.
- * Centered content is reduced by subtracting a controlled amount of the
- * opposite channel. A strength of zero is a transparent stereo pass-through.
+ * Blend stereo with an in-phase difference signal to avoid inverted audio in
+ * one ear. Band limiting reduces residual hiss and rumble while enabled.
  */
 export function createVocalReducer(media: HTMLMediaElement, initialStrength: number): VocalReducer {
   const AudioContextClass = window.AudioContext;
@@ -20,7 +22,11 @@ export function createVocalReducer(media: HTMLMediaElement, initialStrength: num
   const right = context.createGain();
   const leftCancellation = context.createGain();
   const rightCancellation = context.createGain();
-  const makeup = context.createGain();
+  const lowCut = context.createBiquadFilter();
+  const highCut = context.createBiquadFilter();
+  lowCut.type = "highpass";
+  highCut.type = "lowpass";
+  lowCut.Q.value = highCut.Q.value = Math.SQRT1_2;
   const output = context.createGain();
 
   source.connect(splitter);
@@ -32,17 +38,26 @@ export function createVocalReducer(media: HTMLMediaElement, initialStrength: num
   leftCancellation.connect(merger, 0, 0);
   right.connect(merger, 0, 1);
   rightCancellation.connect(merger, 0, 1);
-  merger.connect(makeup).connect(output).connect(context.destination);
+  merger.connect(lowCut).connect(highCut).connect(output).connect(context.destination);
 
-  const setStrength = (value: number) => {
-    const strength = Math.max(0, Math.min(1, value));
+  const setStrength = (value: number, immediate = false) => {
+    const gains = vocalReductionGains(value);
     const now = context.currentTime;
-    leftCancellation.gain.setTargetAtTime(-strength, now, 0.015);
-    rightCancellation.gain.setTargetAtTime(-strength, now, 0.015);
-    makeup.gain.setTargetAtTime(1 / (1 + strength * 0.18), now, 0.015);
+    const set = (param: AudioParam, target: number) => {
+      param.cancelScheduledValues(now);
+      if (immediate) param.setValueAtTime(target, now);
+      else param.setTargetAtTime(target, now, 0.03);
+    };
+    set(left.gain, gains.left);
+    set(right.gain, gains.right);
+    set(leftCancellation.gain, gains.leftCancellation);
+    set(rightCancellation.gain, gains.rightCancellation);
+    set(lowCut.frequency, value > 0 ? VOCAL_LOW_CUT_HZ : 0);
+    set(highCut.frequency, value > 0 ? Math.min(VOCAL_HIGH_CUT_HZ, context.sampleRate / 2) : context.sampleRate / 2);
   };
 
-  setStrength(initialStrength);
+  // Initialize before playback so default +1 cancellation gains cannot burst.
+  setStrength(initialStrength, true);
 
   return {
     setStrength,
@@ -60,7 +75,8 @@ export function createVocalReducer(media: HTMLMediaElement, initialStrength: num
       leftCancellation.disconnect();
       rightCancellation.disconnect();
       merger.disconnect();
-      makeup.disconnect();
+      lowCut.disconnect();
+      highCut.disconnect();
       output.disconnect();
       void context.close();
     },

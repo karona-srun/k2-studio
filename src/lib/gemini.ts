@@ -105,6 +105,15 @@ function buildModelCandidates(model: string): string[] {
   return [...new Set([model, ...MODEL_FALLBACKS.filter((candidate) => candidate !== model)])].filter(Boolean);
 }
 
+function randomizeApiKeys(apiKeys: string[]): string[] {
+  const keys = [...new Set(apiKeys.map((key) => key.trim()).filter(Boolean))];
+  for (let index = keys.length - 1; index > 0; index--) {
+    const swapIndex = Math.floor(Math.random() * (index + 1));
+    [keys[index], keys[swapIndex]] = [keys[swapIndex], keys[index]];
+  }
+  return keys;
+}
+
 function isTransientServerError(error: unknown): error is TranscriptionError {
   return error instanceof TranscriptionError && error.statusCode !== undefined && error.statusCode >= 500;
 }
@@ -242,6 +251,9 @@ async function generateContent(
         if (!(error instanceof TranscriptionError)) throw error;
         lastError = error;
 
+        // A 503 means this request is currently overloaded. Let the caller
+        // rotate to another configured key immediately instead of waiting on it.
+        if (error.statusCode === 503) throw error;
         if (isTransientServerError(error) && attempt < MAX_TRANSIENT_RETRIES) {
           await waitBeforeRetry(1000 * 2 ** attempt, signal);
           continue;
@@ -299,6 +311,7 @@ export interface TranscribeOptions {
   model: string;
   videoDuration: number;
   signal: AbortSignal;
+  onKeyAttempt?: (attempt: number, total: number, reason?: string) => void;
 }
 
 export interface VocalAnalysis {
@@ -381,16 +394,21 @@ export async function analyzeVideoVocals(options: AnalyzeVocalsOptions): Promise
 }
 
 export async function transcribeVideo(options: TranscribeOptions): Promise<SubtitleSegment[]> {
-  const { videoFile, apiKeys, model, videoDuration, signal } = options;
-  if (apiKeys.length === 0) {
+  const { videoFile, apiKeys, model, videoDuration, signal, onKeyAttempt } = options;
+  const randomizedKeys = randomizeApiKeys(apiKeys);
+  if (randomizedKeys.length === 0) {
     throw new TranscriptionError("Add a Gemini API key in Settings before transcribing.");
   }
 
-  let lastError = "Unknown error";
+  let lastError: unknown = new TranscriptionError("Unknown error");
+  let switchReason: string | undefined;
+  let busyKeyCount = 0;
+  let rateLimitedKeyCount = 0;
 
-  for (let index = 0; index < apiKeys.length; index++) {
+  for (let index = 0; index < randomizedKeys.length; index++) {
     if (signal.aborted) throw new TranscriptionCancelled();
-    const key = apiKeys[index];
+    const key = randomizedKeys[index];
+    onKeyAttempt?.(index + 1, randomizedKeys.length, switchReason);
 
     try {
       const { uri, name } = await uploadFile(videoFile, key, signal);
@@ -401,15 +419,26 @@ export async function transcribeVideo(options: TranscribeOptions): Promise<Subti
       if (error instanceof TranscriptionCancelled || (error instanceof DOMException && error.name === "AbortError")) {
         throw new TranscriptionCancelled();
       }
-      lastError = error instanceof Error ? error.message : "UNKNOWN";
+      lastError = error;
+      if (error instanceof TranscriptionError && error.statusCode === 503) {
+        busyKeyCount++;
+        switchReason = "Gemini is busy (HTTP 503); switching to another API key.";
+      } else if (error instanceof TranscriptionError && error.rateLimited) {
+        rateLimitedKeyCount++;
+        switchReason = "API key rate limit reached; switching to another API key.";
+      } else {
+        switchReason = "API key failed; switching to another API key.";
+      }
     }
   }
 
-  if (lastError === "RATE_LIMIT_EXCEEDED") {
+  if (busyKeyCount + rateLimitedKeyCount === randomizedKeys.length) {
     throw new TranscriptionError(
-      "All API keys have hit Google rate limits. Please wait a minute and try again.",
-      true,
+      "All configured Gemini API keys are temporarily unavailable due to high demand or rate limits. Please wait a minute and try again.",
+      rateLimitedKeyCount > 0,
+      busyKeyCount > 0 ? 503 : 429,
     );
   }
-  throw new TranscriptionError(`Transcription failed: ${lastError}`);
+  const detail = lastError instanceof Error ? lastError.message : "Unknown error";
+  throw new TranscriptionError(`Transcription failed after trying all configured API keys: ${detail}`);
 }

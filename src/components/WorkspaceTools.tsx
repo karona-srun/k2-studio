@@ -27,11 +27,9 @@ export default function WorkspaceTools() {
     isOriginalAudioMuted,
     toggleOriginalAudio,
     isVocalReductionEnabled,
-    vocalReductionStrength,
-    setVocalReductionStrength,
-    isAnalyzingVocals,
-    vocalAnalysis,
-    analyzeVocals,
+    vocalReductionVolume,
+    setVocalReductionVolume,
+    isSeparatingVocals,
     toggleVocalReduction,
     exportSrt,
     importSrt,
@@ -102,17 +100,14 @@ export default function WorkspaceTools() {
         </button>
 
         <button
-          onClick={() => {
-            if (isVocalReductionEnabled || vocalAnalysis) toggleVocalReduction();
-            else void analyzeVocals();
-          }}
-          disabled={!videoUrl || isAnalyzingVocals}
+          onClick={() => void toggleVocalReduction()}
+          disabled={!videoUrl || isSeparatingVocals}
           className={`media-tool media-tool-vocal ${isVocalReductionEnabled ? "is-active" : ""}`}
           aria-pressed={isVocalReductionEnabled}
-          title="Analyze the mix with Gemini and reduce centered vocals using Web Audio"
+          title="Separate vocals from the video with AI. Processing may take a few minutes. Click again to restore the original audio."
         >
-          {isAnalyzingVocals ? <Loader2 size={18} className="animate-spin" /> : isVocalReductionEnabled ? <MicOff size={18} /> : <Sparkles size={18} />}
-          <span className="text-xs font-medium">{isAnalyzingVocals ? "Analyzing..." : isVocalReductionEnabled ? "Vocal Muted" : "Mute Vocal"}</span>
+          {isSeparatingVocals ? <Loader2 size={18} className="animate-spin" /> : isVocalReductionEnabled ? <MicOff size={18} /> : <Sparkles size={18} />}
+          <span className="text-xs font-medium">{isSeparatingVocals ? "Removing vocals..." : isVocalReductionEnabled ? "Vocals removed" : "Remove vocals"}</span>
         </button>
 
         <button
@@ -152,31 +147,26 @@ export default function WorkspaceTools() {
           <span className="text-xs font-medium">Import Subtitles (SRT)</span>
         </button>
         </div>
-        {(vocalAnalysis || isVocalReductionEnabled) && (
+        {isVocalReductionEnabled && (
           <div className="vocal-isolator-card">
             <div className="vocal-isolator-heading">
-              <span><Sparkles size={12} /> AI vocal isolator</span>
-              <button onClick={() => void analyzeVocals()} disabled={isAnalyzingVocals}>Analyze again</button>
+              <span><Sparkles size={12} /> Vocal reduction</span>
             </div>
             <div className="vocal-strength-row">
-              <label htmlFor="vocal-reduction">Reduction</label>
+              <label htmlFor="vocal-reduction-volume">Volume</label>
               <input
-                id="vocal-reduction"
+                id="vocal-reduction-volume"
+                aria-label="Vocal reduction output volume"
                 type="range"
                 min="0"
                 max="1"
                 step="0.01"
-                value={vocalReductionStrength}
-                onChange={(event) => setVocalReductionStrength(Number(event.target.value))}
+                value={vocalReductionVolume}
+                onChange={(event) => setVocalReductionVolume(Number(event.target.value))}
               />
-              <output htmlFor="vocal-reduction">{Math.round(vocalReductionStrength * 100)}%</output>
+              <output htmlFor="vocal-reduction-volume">{Math.round(vocalReductionVolume * 100)}%</output>
             </div>
-            {vocalAnalysis && (
-              <p title={vocalAnalysis.summary}>
-                <span className={vocalAnalysis.hasVocals ? "is-detected" : ""} />
-                {vocalAnalysis.summary} · {Math.round(vocalAnalysis.confidence * 100)}% confidence
-              </p>
-            )}
+            <p>AI-separated instrumental track. Some vocal residue may remain.</p>
           </div>
         )}
       </section>

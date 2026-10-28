@@ -21,7 +21,7 @@ export default function RenderModal() {
     bgm,
     exportPath,
     isVocalReductionEnabled,
-    vocalReductionStrength,
+    vocalReductionVolume,
     closeRenderModal,
     setRenderTitle,
     startRender,
@@ -100,7 +100,7 @@ export default function RenderModal() {
                 </div>
                 <div className="render-summary-item">
                   <span><MicOff size={15} /></span>
-                  <div><small>Vocal reduction</small><strong>{isVocalReductionEnabled ? `${Math.round(vocalReductionStrength * 100)}%` : "Off"}</strong></div>
+                  <div><small>Vocal reduction</small><strong>{isVocalReductionEnabled ? `Instrumental · ${Math.round(vocalReductionVolume * 100)}% volume` : "Off"}</strong></div>
                 </div>
               </div>
 

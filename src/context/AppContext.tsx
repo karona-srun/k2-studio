@@ -44,8 +44,8 @@ import {
   saveGlassBlur,
   saveReduceMotion,
 } from "@/lib/storage";
-import { fetchAudioDuration, generateAudio, mediaUrl, openFolder, renderVideo } from "@/lib/api";
-import { analyzeVideoVocals, transcribeVideo, TranscriptionCancelled, type VocalAnalysis } from "@/lib/gemini";
+import { fetchAudioDuration, generateAudio, mediaUrl, openFolder, renderVideo, separateVideoVocals } from "@/lib/api";
+import { transcribeVideo, TranscriptionCancelled } from "@/lib/gemini";
 import { parseTimeToSeconds, clampSeconds } from "@/lib/time";
 import {
   getTimelineDuration,
@@ -127,12 +127,11 @@ interface AppContextValue {
   isOriginalAudioMuted: boolean;
   toggleOriginalAudio: () => void;
   isVocalReductionEnabled: boolean;
-  vocalReductionStrength: number;
-  setVocalReductionStrength: (strength: number) => void;
-  isAnalyzingVocals: boolean;
-  vocalAnalysis: VocalAnalysis | null;
-  analyzeVocals: () => Promise<void>;
-  toggleVocalReduction: () => void;
+  vocalReductionVolume: number;
+  setVocalReductionVolume: (volume: number) => void;
+  toggleVocalReduction: () => Promise<void>;
+  isSeparatingVocals: boolean;
+  vocalReductionSources: Record<string, string>;
   showSubtitles: boolean;
   toggleShowSubtitles: () => void;
   subtitleSize: number;
@@ -157,6 +156,7 @@ interface AppContextValue {
   // transcription
   isTranscribing: boolean;
   transcriptionProgress: OperationProgress;
+  transcriptionStatus: string;
   startTranscription: () => Promise<void>;
   cancelTranscription: () => void;
 
@@ -274,9 +274,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
   const [isOriginalAudioMuted, setIsOriginalAudioMuted] = useState(false);
   const [isVocalReductionEnabled, setIsVocalReductionEnabled] = useState(false);
-  const [vocalReductionStrength, setVocalReductionStrengthState] = useState(0.85);
-  const [isAnalyzingVocals, setIsAnalyzingVocals] = useState(false);
-  const [vocalAnalysis, setVocalAnalysis] = useState<VocalAnalysis | null>(null);
+  const [vocalReductionVolume, setVocalReductionVolumeState] = useState(1);
+  const [isSeparatingVocals, setIsSeparatingVocals] = useState(false);
+  const [vocalReductionSources, setVocalReductionSources] = useState<Record<string, string>>({});
+  const separationController = useRef<AbortController | null>(null);
+  const mainSourceKey = videoAds.filter((video) => video.track === "main").map((video) => video.url).join("|");
+  useEffect(() => {
+    separationController.current?.abort();
+    separationController.current = null;
+    setIsSeparatingVocals(false);
+    setIsVocalReductionEnabled(false);
+    return () => { separationController.current?.abort(); };
+  }, [videoUrl, mainSourceKey]);
   const [showSubtitles, setShowSubtitles] = useState(true);
   const [subtitleSize, setSubtitleSizeState] = useState(12);
   const [blurBoxes, setBlurBoxes] = useState<BlurBox[]>([]);
@@ -288,6 +297,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [isGeneratingAudio, setIsGeneratingAudio] = useState(false);
   const [transcriptionProgress, setTranscriptionProgress] = useState<OperationProgress>({ completed: 0, total: 0 });
+  const [transcriptionStatus, setTranscriptionStatus] = useState("");
   const [audioGenerationProgress, setAudioGenerationProgress] = useState<OperationProgress>({ completed: 0, total: 0 });
 
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -304,7 +314,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   });
 
   const transcribeController = useRef<AbortController | null>(null);
-  const vocalAnalysisController = useRef<AbortController | null>(null);
   const stopFlag = useRef(false);
   const generationActiveRef = useRef(false);
   const audioCache = useRef<Record<string, HTMLAudioElement>>({});
@@ -721,49 +730,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const toggleOriginalAudio = useCallback(() => setIsOriginalAudioMuted((prev) => !prev), []);
-  const setVocalReductionStrength = useCallback((strength: number) => {
-    setVocalReductionStrengthState(Math.max(0, Math.min(1, strength)));
+  const setVocalReductionVolume = useCallback((volume: number) => {
+    if (Number.isFinite(volume)) setVocalReductionVolumeState(Math.max(0, Math.min(1, volume)));
   }, []);
-  const toggleVocalReduction = useCallback(() => setIsVocalReductionEnabled((prev) => !prev), []);
-  const analyzeVocals = useCallback(async () => {
-    if (!videoFile) {
-      pushToast("Load a video before analyzing vocals.", "warning");
-      return;
-    }
-    if (settings.apiKeys.length === 0) {
-      pushToast("Add a Gemini API key in Settings before analyzing vocals.", "warning");
-      setSettingsOpen(true);
-      return;
-    }
-    vocalAnalysisController.current?.abort();
+  const toggleVocalReduction = useCallback(async () => {
+    if (isVocalReductionEnabled) { setIsVocalReductionEnabled(false); return; }
+    if (!videoFile || !videoUrl || separationController.current) return;
     const controller = new AbortController();
-    vocalAnalysisController.current = controller;
-    setIsAnalyzingVocals(true);
+    separationController.current = controller;
+    setIsSeparatingVocals(true);
+    const prepared = { ...vocalReductionSources };
     try {
-      const result = await analyzeVideoVocals({
-        videoFile,
-        apiKeys: settings.apiKeys,
-        model: settings.model,
-        signal: controller.signal,
-      });
-      setVocalAnalysis(result);
-      setVocalReductionStrengthState(result.recommendedStrength);
-      setIsVocalReductionEnabled(result.hasVocals);
-      pushToast(
-        result.hasVocals
-          ? `Vocals detected. Reduction set to ${Math.round(result.recommendedStrength * 100)}%.`
-          : "Gemini did not detect clear vocals in this video.",
-        result.hasVocals ? "success" : "info",
-      );
-    } catch (error) {
-      if (!(error instanceof TranscriptionCancelled)) {
-        pushToast(error instanceof Error ? error.message : "Vocal analysis failed.", "error");
+      const sources = [{ file: videoFile, url: videoUrl }, ...videoAds.filter((video) => video.track === "main")];
+      for (const source of sources) {
+        if (!prepared[source.url]) prepared[source.url] = await separateVideoVocals(source.file, controller.signal);
       }
+      if (controller.signal.aborted) return;
+      setVocalReductionSources(prepared);
+      setIsVocalReductionEnabled(true);
+      pushToast("Instrumental tracks are ready. Vocal removal is enabled.", "success");
+    } catch (error) {
+      if (!controller.signal.aborted) pushToast(error instanceof Error ? error.message : "Vocal separation failed.", "error");
     } finally {
-      if (vocalAnalysisController.current === controller) vocalAnalysisController.current = null;
-      setIsAnalyzingVocals(false);
+      if (separationController.current === controller) {
+        separationController.current = null;
+        setIsSeparatingVocals(false);
+      }
     }
-  }, [videoFile, settings.apiKeys, settings.model, pushToast]);
+  }, [videoFile, videoUrl, videoAds, vocalReductionSources, isVocalReductionEnabled, pushToast]);
   const toggleShowSubtitles = useCallback(() => setShowSubtitles((prev) => !prev), []);
   const setSubtitleSize = useCallback((size: number) => {
     setSubtitleSizeState(Math.max(12, Math.min(48, Math.round(size))));
@@ -801,7 +795,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     removeBgm();
     setIsOriginalAudioMuted(false);
     setIsVocalReductionEnabled(false);
-    setVocalAnalysis(null);
+    setVocalReductionVolumeState(1);
+    setVocalReductionSources({});
+    separationController.current?.abort();
+    separationController.current = null;
+    setIsSeparatingVocals(false);
   }, [removeBgm]);
 
   // --------------------------------------------------------------- srt i/o
@@ -889,6 +887,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const controller = new AbortController();
     transcribeController.current = controller;
     setIsTranscribing(true);
+    let completedVideos = 0;
+    let subtitleCount = 0;
 
     try {
       const mainVideos = [
@@ -900,47 +900,61 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setTranscriptionProgress({ completed: 0, total: mainVideos.length });
       pushToast(`Transcribing ${mainVideos.length} main video${mainVideos.length === 1 ? "" : "s"}...`, "info");
 
-      const results: SubtitleSegment[][] = Array.from({ length: mainVideos.length });
-      let nextVideoIndex = 0;
-      const transcribeNext = async () => {
-        while (nextVideoIndex < mainVideos.length && !controller.signal.aborted) {
-          const index = nextVideoIndex++;
-          const video = mainVideos[index];
-          const videoSegments = await transcribeVideo({
-            videoFile: video.file,
-            apiKeys: settings.apiKeys,
-            model: settings.model,
-            videoDuration: video.duration,
-            signal: controller.signal,
-          });
-          results[index] = videoSegments.map((segment) => ({ ...segment, sourceVideoId: video.id }));
-          setTranscriptionProgress((prev) => ({ ...prev, completed: prev.completed + 1 }));
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(2, mainVideos.length) }, () => transcribeNext()));
-      const result = results.flat();
-      setSegmentsState((prev) => {
-        pushHistory(prev);
-        return result;
-      });
-      setSelectionState(result.flatMap((segment) => [`text-${segment.id}`, `audio-${segment.id}`]));
-      pushToast(`Transcription complete for ${mainVideos.length} main video${mainVideos.length === 1 ? "" : "s"}.`, "success");
+      for (const [index, video] of mainVideos.entries()) {
+        if (controller.signal.aborted) throw new TranscriptionCancelled();
+        setTranscriptionStatus(`Transcribing video ${index + 1} of ${mainVideos.length}: ${video.file.name}`);
+        const videoSegments = await transcribeVideo({
+          videoFile: video.file,
+          apiKeys: settings.apiKeys,
+          model: settings.model,
+          videoDuration: video.duration,
+          signal: controller.signal,
+          onKeyAttempt: (keyAttempt, keyTotal, reason) => {
+            setTranscriptionStatus(
+              `${reason ? `${reason} ` : ""}Transcribing video ${index + 1} of ${mainVideos.length}: ${video.file.name} · API key ${keyAttempt}/${keyTotal}`,
+            );
+          },
+        });
+        if (controller.signal.aborted) throw new TranscriptionCancelled();
+        const result = videoSegments.map((segment) => ({ ...segment, sourceVideoId: video.id }));
+        if (index === 0) pushHistory(segments);
+        setSegmentsState((previous) => index === 0 ? result : [...previous, ...result]);
+        const resultSelection = result.flatMap((segment) => [`text-${segment.id}`, `audio-${segment.id}`]);
+        setSelectionState((previous) => index === 0 ? resultSelection : [...previous, ...resultSelection]);
+        completedVideos++;
+        subtitleCount += result.length;
+        setTranscriptionProgress({ completed: index + 1, total: mainVideos.length });
+        pushToast(`${video.file.name}: ${result.length} subtitle${result.length === 1 ? "" : "s"} displayed in the table and timeline.`, "success");
+      }
+      const message = `Transcription complete for ${mainVideos.length} main video${mainVideos.length === 1 ? "" : "s"}. ${subtitleCount} subtitle${subtitleCount === 1 ? "" : "s"} displayed in the timeline.`;
+      setTranscriptionStatus(message);
+      pushToast(message, "success");
     } catch (error) {
       controller.abort();
+      const retainedResults = completedVideos > 0
+        ? ` Results from ${completedVideos} completed video${completedVideos === 1 ? "" : "s"} remain in the table and timeline (${subtitleCount} subtitles).`
+        : "";
       if (error instanceof TranscriptionCancelled) {
-        pushToast("Transcription cancelled.", "info");
+        const message = `Transcription cancelled.${retainedResults}`;
+        setTranscriptionStatus(message);
+        pushToast(message, "info");
       } else {
-        pushToast(error instanceof Error ? error.message : "Transcription failed.", "error");
+        const message = `${error instanceof Error ? error.message : "Transcription failed."}${retainedResults}`;
+        setTranscriptionStatus(message);
+        pushToast(message, "error");
       }
     } finally {
       setIsTranscribing(false);
       setTranscriptionProgress({ completed: 0, total: 0 });
       transcribeController.current = null;
     }
-  }, [videoFile, videoAds, settings.apiKeys, settings.model, videoDuration, pushHistory, pushToast]);
+  }, [videoFile, videoAds, settings.apiKeys, settings.model, videoDuration, segments, pushHistory, pushToast]);
 
   const cancelTranscription = useCallback(() => {
-    transcribeController.current?.abort();
+    if (transcribeController.current) {
+      setTranscriptionStatus("Stopping transcription…");
+      transcribeController.current.abort();
+    }
   }, []);
 
   // ----------------------------------------------------------- audio gen
@@ -1151,6 +1165,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const startRender = useCallback(async () => {
     if (!videoFile) return;
+    if (isSeparatingVocals) { pushToast("Wait for vocal removal to finish before exporting.", "info"); return; }
 
     setRender((prev) => ({ ...prev, isRendering: true, progress: 0, error: null }));
 
@@ -1178,9 +1193,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...(logo?.placement ? { logo: logo.placement } : {}),
         ...(banner?.placement ? { banner: banner.placement } : {}),
       },
-      videoAds: videoAds.map((ad) => ({ start: ad.start, duration: ad.duration, track: ad.track })),
+      videoAds: videoAds.map((ad) => ({ start: ad.start, duration: ad.duration, track: ad.track,
+        vocalReductionVideo: isVocalReductionEnabled && ad.track === "main" ? vocalReductionSources[ad.url] : undefined,
+      })),
       isOriginalAudioMuted,
-      vocalReductionStrength: isVocalReductionEnabled ? vocalReductionStrength : 0,
+      vocalReductionStrength: 0,
+      vocalReductionVideo: isVocalReductionEnabled && videoUrl ? vocalReductionSources[videoUrl] : undefined,
+      vocalReductionVolume: isVocalReductionEnabled ? vocalReductionVolume : 1,
       outputFileName: render.title,
       exportPath,
     };
@@ -1225,7 +1244,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         error: error instanceof Error ? error.message : "Failed to connect to the render engine.",
       }));
     }
-  }, [videoFile, bgm, videoAds, logo, banner, blurBoxes, segments, isOriginalAudioMuted, isVocalReductionEnabled, vocalReductionStrength, render.title, exportPath]);
+  }, [videoFile, videoUrl, bgm, videoAds, logo, banner, blurBoxes, segments, isOriginalAudioMuted, isVocalReductionEnabled, vocalReductionSources, vocalReductionVolume, isSeparatingVocals, pushToast, render.title, exportPath]);
 
   const revealExportFolder = useCallback(async () => {
     try {
@@ -1284,12 +1303,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     isOriginalAudioMuted,
     toggleOriginalAudio,
     isVocalReductionEnabled,
-    vocalReductionStrength,
-    setVocalReductionStrength,
-    isAnalyzingVocals,
-    vocalAnalysis,
-    analyzeVocals,
+    vocalReductionVolume,
+    setVocalReductionVolume,
     toggleVocalReduction,
+    isSeparatingVocals,
+    vocalReductionSources,
     showSubtitles,
     toggleShowSubtitles,
     subtitleSize,
@@ -1308,6 +1326,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setSelection,
     isTranscribing,
     transcriptionProgress,
+    transcriptionStatus,
     startTranscription,
     cancelTranscription,
     isGeneratingAudio,

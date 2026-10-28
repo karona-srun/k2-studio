@@ -7,12 +7,14 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { shell } from "electron";
-import { getFfmpegPath, getFfprobePath, getPythonPath } from "./tools";
+import { getFfmpegPath, getFfprobePath, getPythonPath, getSeparationPythonPath } from "./tools";
+import { randomUUID } from "crypto";
 import type { RenderPayload } from "./types";
 import { resolveDirectory, resolveOutputPath } from "./paths";
 import { buildOverlayFilters, displaySize, probeMedia } from "./overlays";
 import type { OverlayKind, OverlayPlacement } from "./overlay-layout";
 import { getVoiceProfile } from "./voice-profiles";
+import { vocalReductionFilter as buildVocalReductionFilter } from "./vocal-reduction";
 
 interface MulterFiles {
   [fieldname: string]: Express.Multer.File[];
@@ -77,6 +79,56 @@ export function createServer(outDir: string): Express {
   const upload = multer({
     dest: uploadsDir,
     limits: { fileSize: 1024 * 1024 * 1024 },
+  });
+
+  const separatedVideos = new Map<string, string>();
+  let separationBusy = false;
+  app.post("/api/separate-vocals", upload.single("videoFile"), (req, res) => {
+    const input = req.file;
+    if (!input) { res.status(400).json({ error: "Choose a video first." }); return; }
+    const remove = (file: string) => { try { fs.unlinkSync(file); } catch { /* already removed */ } };
+    if (separationBusy) {
+      remove(input.path);
+      res.status(409).json({ error: "Another video is being separated. Please try again when it finishes." });
+      return;
+    }
+    separationBusy = true;
+    const name = `instrumental-${randomUUID()}.mp4`;
+    const output = path.join(defaultAudioDir, name);
+    const script = path.join(uploadsDir, `separator-${randomUUID()}.py`);
+    try {
+      fs.copyFileSync(path.join(__dirname, "..", "python", "separate_vocals.py"), script);
+    } catch (error) {
+      separationBusy = false;
+      remove(input.path);
+      res.status(500).json({ error: `Could not prepare vocal separator: ${String(error)}` });
+      return;
+    }
+    const python = getSeparationPythonPath();
+    const modelCache = path.join(path.dirname(path.dirname(python)), "models");
+    const child = spawn(python, [script, "--input", input.path, "--output", output, "--ffmpeg", ffmpegPath], {
+      windowsHide: true,
+      env: { ...process.env, ...(fs.existsSync(modelCache) ? { TORCH_HOME: modelCache } : {}) },
+    });
+    let stderr = "";
+    child.stderr.on("data", (data) => { stderr = (stderr + data.toString()).slice(-6000); });
+    res.once("close", () => { if (!res.writableEnded) child.kill(); });
+    child.once("error", () => {
+      if (!res.headersSent && !res.destroyed) res.status(500).json({ error: "Could not start vocal separation. Run npm run setup:separation and restart the app." });
+    });
+    child.once("close", (code) => {
+      separationBusy = false;
+      remove(input.path);
+      remove(script);
+      if (code === 0 && fs.existsSync(output) && !res.destroyed) {
+        separatedVideos.set(name, output);
+        generatedAudioFiles.set(name, output);
+        res.json({ url: `/api/audio/${name}` });
+      } else {
+        remove(output);
+        if (!res.headersSent && !res.destroyed) res.status(500).json({ error: stderr || "Vocal separation failed. Run npm run setup:separation and try again." });
+      }
+    });
   });
 
   app.post("/api/open-folder", async (req: Request, res: Response) => {
@@ -207,14 +259,21 @@ export function createServer(outDir: string): Express {
       }
 
       const command = ffmpeg();
-      command.input(video.path);
+      const preparedVideo = (url: string | undefined, fallback: string) => {
+        if (!url) return fallback;
+        const prepared = separatedVideos.get(path.basename(url));
+        if (!prepared || !fs.existsSync(prepared)) throw new Error("The separated video is missing. Remove vocals again before exporting.");
+        return prepared;
+      };
+      let mainVideoPath: string;
+      try { mainVideoPath = preparedVideo(payload.vocalReductionVideo, video.path); }
+      catch (error) { cleanup(); res.status(400).json({ error: String(error) }); return; }
+      command.input(mainVideoPath);
 
       const filters: string[] = [];
       const mixLabels: string[] = [];
       const vocalReductionStrength = Math.max(0, Math.min(1, Number(payload.vocalReductionStrength) || 0));
-      const vocalReductionFilter = vocalReductionStrength > 0
-        ? `aformat=channel_layouts=stereo,pan=stereo|c0=c0-${vocalReductionStrength.toFixed(3)}*c1|c1=c1-${vocalReductionStrength.toFixed(3)}*c0,volume=${(1 / (1 + vocalReductionStrength * 0.18)).toFixed(3)}`
-        : "";
+      const vocalReductionFilter = buildVocalReductionFilter(vocalReductionStrength, payload.vocalReductionVolume);
       const requestedVideoAds: { start: number; duration: number; track: "main" | "ad" }[] = payload.videoAds
         ? payload.videoAds.map((video) => ({ ...video, track: video.track ?? "ad" }))
         : payload.videoAd
@@ -286,20 +345,21 @@ export function createServer(outDir: string): Express {
       let hasOriginalAudio = false;
       let videoLabel = "";
       try {
-        const metadata = await probeMedia(video.path);
+        const metadata = await probeMedia(mainVideoPath);
         hasOriginalAudio = metadata.streams.some((stream) => stream.codec_type === "audio");
         const videoAds: { path: string; inputIndex: number; start: number; duration: number; timelineStart: number; hasAudio: boolean }[] = [];
         for (const [adIndex, adFile] of videoAdFiles.entries()) {
           const adConfig = requestedVideoAds[adIndex];
           if (!adConfig) continue;
-          const adMetadata = await probeMedia(adFile.path);
+          const adPath = preparedVideo(payload.videoAds?.[adIndex]?.vocalReductionVideo, adFile.path);
+          const adMetadata = await probeMedia(adPath);
           if (!adMetadata.streams.some((stream) => stream.codec_type === "video")) throw new Error("The video ad has no video stream.");
           const adInputIndex = inputIndex++;
           const start = Math.max(0, Number(adConfig.start) || 0);
           const duration = Math.max(0.1, Number(adConfig.duration) || 0.1);
           const placedConfig = placedAdConfigs.find((item) => item.index === adIndex);
           const timelineStart = placedConfig?.timelineStart ?? start;
-          command.input(adFile.path);
+          command.input(adPath);
           const hasAudio = adMetadata.streams.some((stream) => stream.codec_type === "audio");
           videoAds.push({ path: adFile.path, inputIndex: adInputIndex, start, duration, timelineStart, hasAudio });
           if (hasAudio && (!payload.isOriginalAudioMuted || adConfig.track !== "main")) {

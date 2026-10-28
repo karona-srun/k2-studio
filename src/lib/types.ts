@@ -99,9 +99,11 @@ export interface RenderPayload {
   bgmTrack: RenderBgm | null;
   blurBoxes: BlurBox[];
   overlayPlacements?: Partial<Record<OverlayKind, OverlayPlacement>>;
-  videoAds?: { start: number; duration: number; track?: "main" | "ad" }[];
+  videoAds?: { start: number; duration: number; track?: "main" | "ad"; vocalReductionVideo?: string }[];
   isOriginalAudioMuted: boolean;
   vocalReductionStrength?: number;
+  vocalReductionVolume?: number;
+  vocalReductionVideo?: string;
   outputFileName: string;
   exportPath: string;
 }

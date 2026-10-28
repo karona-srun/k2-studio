@@ -2,6 +2,15 @@ import type { GenerateAudioRequest, GenerateAudioResponse, RenderResponse } from
 
 export const API_BASE = "http://localhost:3001";
 
+export async function separateVideoVocals(file: File, signal: AbortSignal): Promise<string> {
+  const form = new FormData();
+  form.append("videoFile", file);
+  const response = await fetch(`${API_BASE}/api/separate-vocals`, { method: "POST", body: form, signal });
+  const result = await response.json();
+  if (!response.ok || !result.url) throw new Error(result.error || "Vocal separation failed.");
+  return result.url;
+}
+
 export function mediaUrl(pathOrUrl: string): string {
   if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
   return `${API_BASE}${pathOrUrl.startsWith("/") ? "" : "/"}${pathOrUrl}`;

@@ -18,6 +18,7 @@ export default function SubtitleTable() {
     selection,
     setSelection,
     isTranscribing,
+    transcriptionStatus,
     isGeneratingAudio,
     cancelTranscription,
     playSegment,
@@ -253,7 +254,7 @@ export default function SubtitleTable() {
                     {isTranscribing ? (
                       <div className="flex flex-col items-center gap-3">
                         <Loader2 size={32} className="animate-spin text-[var(--accent-text)]" />
-                        <p>Processing video and transcribing via Gemini...</p>
+                        <p>{transcriptionStatus || "Preparing transcription…"}</p>
                         <button onClick={cancelTranscription} className="mt-2 text-xs text-red-500 hover:brightness-110 underline">
                           Cancel
                         </button>

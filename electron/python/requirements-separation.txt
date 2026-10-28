@@ -1,0 +1,6 @@
+demucs==4.0.1
+torch==2.2.2
+torchaudio==2.2.2
+numpy<2
+soundfile>=0.12,<1
+certifi>=2024.2.2

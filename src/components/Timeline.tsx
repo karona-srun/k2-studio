@@ -22,6 +22,7 @@ export default function Timeline() {
     setSelection,
     isTranscribing,
     transcriptionProgress,
+    transcriptionStatus,
     startTranscription,
     cancelTranscription,
     isGeneratingAudio,
@@ -255,6 +256,8 @@ export default function Timeline() {
           key={`${segment.id}-${fragmentIndex}`}
           className={`track-block timeline-clip timeline-clip-subtitle font-khmer ${
             selected ? "timeline-clip-selected" : ""
+          } ${
+            isTranscribing ? "timeline-clip-transcription-result" : ""
           }`}
           style={{ left: `${(visible.start / timelineDuration) * 100}%`, width: `${Math.max(((visible.end - visible.start) / timelineDuration) * 100, 0.15)}%`, top: 4, bottom: 4 }}
           title={`${segment.text} · shifted around inserted video ads`}
@@ -390,7 +393,7 @@ export default function Timeline() {
               <span className="timeline-loading-indicator" aria-hidden="true"><Loader2 size={16} className="timeline-loader-icon" /></span>
             ) : <Sparkles size={15} />}
             <span aria-live="polite">{isTranscribing
-              ? `Transcribing ${transcriptionProgress.completed}/${transcriptionProgress.total}`
+              ? `Transcribing ${Math.min(transcriptionProgress.completed + 1, transcriptionProgress.total)}/${transcriptionProgress.total} · Stop`
               : "Transcribe"}</span>
           </button>
           <button
@@ -567,7 +570,8 @@ export default function Timeline() {
               style={{ height: heights.t1 }}
             >
               <div className="timeline-track-label timeline-track-label-subtitle">
-                <Captions size={12} /><strong>T1</strong><span>Khmer subtitles</span>
+                {isTranscribing ? <Loader2 size={12} className="timeline-loader-icon" /> : <Captions size={12} />}
+                <strong>T1</strong><span>{isTranscribing ? `${segments.length} results` : "Khmer subtitles"}</span>
                 <button
                   onClick={(event) => {
                     event.stopPropagation();

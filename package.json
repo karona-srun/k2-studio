@@ -9,6 +9,7 @@
   "main": "electron/dist/main.js",
   "scripts": {
     "setup:python": "node scripts/setup-python.cjs",
+    "setup:separation": "node scripts/setup-separation.cjs",
     "next:dev": "next dev -p 3000",
     "next:build": "next build",
     "electron:build": "tsc -p electron/tsconfig.json",

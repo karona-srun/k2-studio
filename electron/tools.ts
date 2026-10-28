@@ -56,3 +56,9 @@ export function getPythonPath(): string {
   }
   return isWindows ? "python" : "python3";
 }
+
+export function getSeparationPythonPath(): string {
+  if (process.env.DAI_SEPARATION_PYTHON_PATH) return process.env.DAI_SEPARATION_PYTHON_PATH;
+  const local = path.join(app.getAppPath(), ".venv-separation", isWindows ? "Scripts/python.exe" : "bin/python");
+  return fs.existsSync(local) ? local : getPythonPath();
+}

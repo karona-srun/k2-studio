@@ -48,6 +48,7 @@ This rebuild **reuses that folder automatically** (looks for `../tools` relative
 cd dai-dubber
 npm install          # once
 npm run setup:python # once: creates .venv and installs the TTS dependencies
+npm run setup:separation # once: Python 3.11, installs Demucs and downloads its model
 npm run dev          # starts Next.js on :3000 + Electron with hot reload
 ```
 
@@ -59,6 +60,8 @@ npm run dev          # starts Next.js on :3000 + Electron with hot reload
 The backend API always runs on **http://localhost:3001** (Express inside Electron main).
 
 Python resolution: `DAI_PYTHON_PATH` (if set), the project's `.venv`, bundled Python, then `python3` on macOS/Linux or `python` on Windows. Restart the app after setting up Python. For a custom interpreter, install `electron/python/requirements.txt` using that interpreter's `-m pip install -r` command.
+
+Vocal removal uses a local Demucs model to create an instrumental video, then uses that same video for preview and export. It processes all main-track clips before enabling removal; inserted ads keep their own audio. Processing can take several minutes and some vocal residue may remain. The first setup needs internet for packages and model weights; processing runs locally afterward. Set `DAI_SEPARATION_BASE_PYTHON` to a Python 3.11 executable when running setup if needed. A separate environment (`.venv-separation`) avoids changing the TTS interpreter. For packaged apps, install `electron/python/requirements-separation.txt` with a compatible interpreter and set `DAI_SEPARATION_PYTHON_PATH` to it.
 
 ---
 

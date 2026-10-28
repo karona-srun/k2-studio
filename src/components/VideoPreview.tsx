@@ -7,7 +7,20 @@ import { secondsToClock, parseTimeToSeconds } from "@/lib/time";
 import { mediaUrl } from "@/lib/api";
 import { placeVideoAds, sourceTimeToTimelineTime, timelineTimeToSourceTime } from "@/lib/video-ads";
 import { fitInside, getOverlayRect } from "../../electron/overlay-layout";
-import { createVocalReducer, type VocalReducer } from "@/lib/vocal-isolation";
+
+function switchPreviewSource(video: HTMLVideoElement | null, url: string | null | undefined, position?: { time: number; resume: boolean }) {
+  if (!video || !url || video.src === new URL(url, window.location.href).href) return;
+  const time = position?.time ?? video.currentTime;
+  const resume = position?.resume ?? !video.paused;
+  const restore = () => {
+    video.currentTime = Math.min(time, Number.isFinite(video.duration) ? video.duration : time);
+    if (resume) void video.play().catch(() => {});
+  };
+  video.addEventListener("loadedmetadata", restore, { once: true });
+  video.src = url;
+  video.load();
+  return () => video.removeEventListener("loadedmetadata", restore);
+}
 
 export default function VideoPreview() {
   const {
@@ -23,7 +36,8 @@ export default function VideoPreview() {
     isOriginalAudioMuted,
     toggleOriginalAudio,
     isVocalReductionEnabled,
-    vocalReductionStrength,
+    vocalReductionSources,
+    vocalReductionVolume,
     segments,
     setSegments,
     logo,
@@ -62,6 +76,7 @@ export default function VideoPreview() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [volume, setVolume] = useState(1);
+  const reducedVolume = volume * (isVocalReductionEnabled ? vocalReductionVolume : 1);
   const [activeVideoAdId, setActiveVideoAdId] = useState<string | null>(null);
   const placedVideoAds = useMemo(() => placeVideoAds(videoAds, videoDuration), [videoAds, videoDuration]);
   const activeVideoAd = placedVideoAds.find((ad) => ad.id === activeVideoAdId) ?? null;
@@ -69,55 +84,21 @@ export default function VideoPreview() {
   const resumeAfterAdRef = useRef(false);
   const pendingAdOffsetRef = useRef(0);
   const switchingToAdRef = useRef(false);
-  const vocalReducerRef = useRef<VocalReducer | null>(null);
-  const adVocalReducerRef = useRef<{ element: HTMLVideoElement; reducer: VocalReducer } | null>(null);
+  const lastPreviewAdId = useRef<string | null>(null);
+  const previewUrl = videoUrl && isVocalReductionEnabled && vocalReductionSources[videoUrl]
+    ? mediaUrl(vocalReductionSources[videoUrl]) : videoUrl;
+  const adPreviewUrl = activeVideoAd && isVocalReductionEnabled && activeVideoAd.track === "main"
+    && vocalReductionSources[activeVideoAd.url]
+    ? mediaUrl(vocalReductionSources[activeVideoAd.url]) : activeVideoAd?.url;
 
+  // Switching to/from the prepared video keeps the playhead and play state.
+  useEffect(() => switchPreviewSource(videoRef.current, previewUrl), [previewUrl]);
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video || !isVocalReductionEnabled) {
-      vocalReducerRef.current?.setStrength(0);
-      vocalReducerRef.current?.setOutputVolume(isOriginalAudioMuted ? 0 : volume);
-      if (video && vocalReducerRef.current) video.volume = 1;
-      return;
-    }
-    try {
-      if (!vocalReducerRef.current) vocalReducerRef.current = createVocalReducer(video, vocalReductionStrength);
-      vocalReducerRef.current.setStrength(vocalReductionStrength);
-      vocalReducerRef.current.setOutputVolume(isOriginalAudioMuted ? 0 : volume);
-      video.volume = 1;
-      if (!video.paused) void vocalReducerRef.current.resume();
-    } catch {
-      // The ordinary media-element output remains available when Web Audio is unsupported.
-    }
-  }, [isVocalReductionEnabled, vocalReductionStrength, isOriginalAudioMuted, videoUrl, volume]);
-
-  useEffect(() => {
-    const video = adVideoRef.current;
-    const shouldReduce = isVocalReductionEnabled && activeVideoAd?.track === "main";
-    if (!video) return;
-    if (adVocalReducerRef.current && adVocalReducerRef.current.element !== video) {
-      adVocalReducerRef.current.reducer.dispose();
-      adVocalReducerRef.current = null;
-    }
-    if (!shouldReduce) {
-      adVocalReducerRef.current?.reducer.setStrength(0);
-      adVocalReducerRef.current?.reducer.setOutputVolume(isOriginalAudioMuted ? 0 : volume);
-      if (adVocalReducerRef.current) video.volume = 1;
-      return;
-    }
-    try {
-      if (adVocalReducerRef.current?.element !== video) {
-        adVocalReducerRef.current?.reducer.dispose();
-        adVocalReducerRef.current = { element: video, reducer: createVocalReducer(video, vocalReductionStrength) };
-      }
-      adVocalReducerRef.current.reducer.setStrength(vocalReductionStrength);
-      adVocalReducerRef.current.reducer.setOutputVolume(isOriginalAudioMuted ? 0 : volume);
-      video.volume = 1;
-      if (!video.paused) void adVocalReducerRef.current.reducer.resume();
-    } catch {
-      // Keep normal playback if a browser cannot construct the processing graph.
-    }
-  }, [activeVideoAd, isVocalReductionEnabled, vocalReductionStrength, isOriginalAudioMuted, volume]);
+    const newAd = lastPreviewAdId.current !== (activeVideoAd?.id ?? null);
+    lastPreviewAdId.current = activeVideoAd?.id ?? null;
+    return switchPreviewSource(adVideoRef.current, adPreviewUrl, newAd
+      ? { time: pendingAdOffsetRef.current, resume: resumeAfterAdRef.current } : undefined);
+  }, [adPreviewUrl, activeVideoAd?.id]);
 
   useEffect(() => {
     if (!bgm.src) {
@@ -307,25 +288,18 @@ export default function VideoPreview() {
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    video.volume = vocalReducerRef.current ? 1 : volume;
+    video.volume = reducedVolume;
     if (volume === 0 || isOriginalAudioMuted || activeVideoAd) video.muted = true;
     else video.muted = false;
-    vocalReducerRef.current?.setOutputVolume(isOriginalAudioMuted || activeVideoAd ? 0 : volume);
 
     if (currentAudioRef.current) {
       currentAudioRef.current.volume = volume;
     }
     if (adVideoRef.current) {
-      const reducer = adVocalReducerRef.current?.element === adVideoRef.current
-        ? adVocalReducerRef.current.reducer
-        : null;
-      adVideoRef.current.volume = reducer ? 1 : volume;
+      adVideoRef.current.volume = activeVideoAd?.track === "main" ? reducedVolume : volume;
       adVideoRef.current.muted = volume === 0 || (activeVideoAd?.track === "main" && isOriginalAudioMuted);
-      reducer?.setOutputVolume(
-        volume === 0 || (activeVideoAd?.track === "main" && isOriginalAudioMuted) ? 0 : volume,
-      );
     }
-  }, [volume, isOriginalAudioMuted, activeVideoAd]);
+  }, [volume, isOriginalAudioMuted, activeVideoAd, reducedVolume]);
 
   const stopCurrentAudio = () => {
     if (currentAudioRef.current) {
@@ -347,7 +321,6 @@ export default function VideoPreview() {
     if (activeVideoAd && adVideo) {
       if (adVideo.paused) {
         resumeAfterAdRef.current = true;
-        void adVocalReducerRef.current?.reducer.resume();
         void adVideo.play();
       } else {
         resumeAfterAdRef.current = false;
@@ -356,7 +329,6 @@ export default function VideoPreview() {
       return;
     }
     if (video.paused) {
-      void vocalReducerRef.current?.resume();
       void video.play();
     } else {
       video.pause();
@@ -482,6 +454,7 @@ export default function VideoPreview() {
           <>
             <video
               ref={videoRef}
+              crossOrigin="anonymous"
               src={videoUrl}
               className="w-full h-full object-contain"
               onTimeUpdate={handleTimeUpdate}
@@ -528,6 +501,7 @@ export default function VideoPreview() {
               <video
                 key={activeVideoAd.id}
                 ref={adVideoRef}
+                crossOrigin="anonymous"
                 src={activeVideoAd.url}
                 className="absolute inset-0 w-full h-full object-contain bg-black z-[1] pointer-events-none"
                 playsInline

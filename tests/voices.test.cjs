@@ -66,6 +66,54 @@ test("transcription requests all profiles and preserves the returned speaker cho
   for (const { id } of VOICE_PROFILES) assert.ok(prompt.includes(`'${id}'`), `Prompt missing ${id}`);
 });
 
+test("transcription randomizes API keys and switches immediately after HTTP 503", async (t) => {
+  const ts = require("typescript");
+  function loadSource(file) {
+    const source = fs.readFileSync(file, "utf8");
+    const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } });
+    const exports = {};
+    new Function("exports", "require", compiled.outputText)(exports, (name) =>
+      loadSource(path.resolve(path.dirname(file), `${name}.ts`)));
+    return exports;
+  }
+  const { transcribeVideo } = loadSource(path.join(__dirname, "../src/lib/gemini.ts"));
+  const uploadAttempts = [];
+  const keyAttempts = [];
+  t.mock.method(Math, "random", () => 0);
+  t.mock.method(globalThis, "setTimeout", (callback) => { callback(); return 0; });
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const key = new URL(String(url)).searchParams.get("key");
+    if (String(url).includes("/upload/")) {
+      uploadAttempts.push(key);
+      return { ok: true, status: 200, json: async () => ({ file: { uri: `mock://${key}`, name: `files/${key}` } }) };
+    }
+    if (String(url).includes(":generateContent") && key === "key-b") {
+      return {
+        ok: false,
+        status: 503,
+        text: async () => JSON.stringify({ error: { message: "This model is currently experiencing high demand." } }),
+      };
+    }
+    if (String(url).includes(":generateContent")) {
+      return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify([
+        { start: "00:00:01.000", end: "00:00:02.000", text: "សួស្តី", gender: "Female" },
+      ]) }] } }] }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ state: "ACTIVE" }) };
+  });
+
+  const segments = await transcribeVideo({
+    videoFile: { type: "video/mp4" }, apiKeys: ["key-a", "key-b"], model: "test-model",
+    videoDuration: 10, signal: new AbortController().signal,
+    onKeyAttempt: (attempt, total, reason) => keyAttempts.push({ attempt, total, reason }),
+  });
+
+  assert.deepEqual(uploadAttempts, ["key-b", "key-a"]);
+  assert.equal(keyAttempts.length, 2);
+  assert.match(keyAttempts[1].reason, /503/);
+  assert.equal(segments[0].text, "សួស្តី");
+});
+
 test("audio API passes every profile through the Python CLI to Edge TTS", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dai-voices-test-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
