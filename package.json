@@ -1,6 +1,6 @@
 {
   "name": "k2-tools",
-  "productName": "K2 Tools",
+  "productName": "K2 Studio",
   "version": "1.0.0",
   "description": "K2 tool FREE (Khmer Edition) rebuilt with TypeScript, Next.js and Electron",
   "author": "Karona",
@@ -9,6 +9,7 @@
   "main": "electron/dist/main.js",
   "scripts": {
     "setup:python": "node scripts/setup-python.cjs",
+    "prepare:runtime": "node scripts/prepare-runtime.cjs && node scripts/prepare-separation-runtime.cjs",
     "setup:separation": "node scripts/setup-separation.cjs",
     "next:dev": "next dev -p 3000",
     "next:build": "next build",
@@ -18,9 +19,9 @@
     "dev": "concurrently -k -n NEXT,ELECTRON -c cyan,magenta \"npm:next:dev\" \"npm run electron:build && wait-on tcp:3000 && cross-env DAI_DEV=http://localhost:3000 electron .\"",
     "build": "npm run next:build && npm run electron:build",
     "start": "npm run electron:build && electron .",
-    "dist": "npm run build && electron-builder",
-    "dist:win": "npm run build && electron-builder --win nsis",
-    "dist:mac": "npm run build && electron-builder --mac dmg zip"
+    "dist": "node scripts/dist-current.cjs",
+    "dist:win": "npm run build && npm run prepare:runtime && electron-builder --win nsis",
+    "dist:mac": "npm run build && npm run prepare:runtime && electron-builder --mac dir && node scripts/finalize-mac.cjs"
   },
   "dependencies": {
     "cors": "^2.8.5",
@@ -52,7 +53,7 @@
   },
   "build": {
     "appId": "com.k2tools.daidubber",
-    "productName": "K2 Tools",
+    "productName": "K2 Studio",
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
     "asar": true,
     "files": [
@@ -63,7 +64,7 @@
     ],
     "extraResources": [
       {
-        "from": "../tools",
+        "from": "tools",
         "to": "tools",
         "filter": [
           "**/*"
@@ -79,8 +80,8 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
-      "shortcutName": "K2 Tools",
-      "uninstallDisplayName": "K2 Tools"
+      "shortcutName": "K2 Studio",
+      "uninstallDisplayName": "K2 Studio"
     },
     "mac": {
       "target": [
@@ -90,10 +91,12 @@
       "icon": "public/logo.png",
       "category": "public.app-category.video",
       "hardenedRuntime": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
       "gatekeeperAssess": false
     },
     "dmg": {
-      "title": "K2 Tools ${version}",
+      "title": "K2 Studio ${version}",
       "window": {
         "width": 540,
         "height": 380

@@ -1,10 +1,11 @@
 "use client";
 
-import { Clapperboard, Moon, Recycle, Settings, Sparkles, Sun } from "lucide-react";
+import { Clapperboard, Moon, Recycle, Route, Settings, Sparkles, Sun } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 
 export default function Header() {
-  const { isDark, toggleMode, setSettingsOpen, openRenderModal, clearAll, videoFile, segments } = useApp();
+  const { isDark, toggleMode, setSettingsOpen, setGeminiRouterOpen, isTranscribing, isGeneratingAudio, openRenderModal, clearAll, videoFile, segments } = useApp();
+  const isRouting = isTranscribing || isGeneratingAudio;
 
   return (
     <header className="studio-header editor-topbar bg-[var(--bg-panel)] border-b border-[var(--border-color)] z-10 shrink-0">
@@ -22,7 +23,7 @@ export default function Header() {
         </div>
         <div className="editor-brand-copy">
           <div className="flex items-center gap-2 leading-tight">
-            <h1>K2 Tools</h1>
+            <h1>K2 Studio</h1>
             <strong className="pro-label" aria-label="Pro edition">
               <Sparkles size={11} strokeWidth={2.25} aria-hidden="true" />
               Pro <small>v0.1</small>
@@ -64,6 +65,15 @@ export default function Header() {
           title="Toggle Dark/Light Mode"
         >
           {isDark ? <Sun size={18} /> : <Moon size={18} />}
+        </button>
+        <button
+          onClick={() => setGeminiRouterOpen(true)}
+          className={`studio-button gemini-router-trigger ${isRouting ? "is-live" : ""}`}
+          title="Open Gemini request router"
+        >
+          <Route size={17} />
+          <span>Router</span>
+          {isRouting && <i aria-label="Processing request in progress" />}
         </button>
         <button
           onClick={() => setSettingsOpen(true)}

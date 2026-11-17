@@ -13,7 +13,7 @@ import * as path from "path";
 import { createServer } from "./server";
 
 const PORT = 3001;
-const APP_NAME = "K2 Tools";
+const APP_NAME = "K2 Studio";
 let mainWindow: BrowserWindow | null = null;
 
 app.setName(APP_NAME);
@@ -120,7 +120,7 @@ function createWindow(): void {
     icon: createAppIcon(512),
     show: true,
     autoHideMenuBar: true,
-    title: "K2 Tools",
+    title: "K2 Studio",
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -135,7 +135,7 @@ function createWindow(): void {
   }
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
 
@@ -150,12 +150,13 @@ app.whenReady().then(() => {
   const outDir = resolveOutDir();
   const server = createServer(outDir);
   const httpServer = server.listen(PORT, "127.0.0.1", () => {
-    console.log(`K2 Tools backend listening on http://localhost:${PORT}`);
+    console.log(`K2 Studio backend listening on http://localhost:${PORT}`);
     createWindow();
   });
   httpServer.on("error", (error: Error) => {
     console.error("Backend server error:", error);
-    createWindow();
+    dialog.showErrorBox("K2 Studio could not start", `The local backend could not start. Close any other instance using port ${PORT} and try again.\n\n${error.message}`);
+    app.quit();
   });
 
   app.on("activate", () => {

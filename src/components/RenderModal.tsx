@@ -158,7 +158,7 @@ export default function RenderModal() {
                       style={{ width: `${render.progress}%` }}
                     />
                   </div>
-                  <p>Keep K2 Tools open until the export is complete.</p>
+                  <p>Keep K2 Studio open until the export is complete.</p>
                 </div>
               )}
             </>

@@ -50,15 +50,17 @@ export default function WorkspaceTools() {
   const srtInput = useRef<HTMLInputElement>(null);
 
   return (
-    <div className="workspace-tools flex flex-col flex-1">
-      <div className="dock-heading">
+    <div className="workspace-tools workspace-tools-panel flex flex-col flex-1">
+      <div className="dock-heading workspace-tools-header">
         <span className="dock-heading-icon"><FolderOpen size={15} /></span>
-        <span><small>Project</small><strong>Media bin</strong></span>
+        <span><small>Workspace</small><strong>Tool deck</strong></span>
+        <span className={`workspace-tools-status ${videoUrl ? "is-ready" : ""}`}>{videoUrl ? "Ready" : "No media"}</span>
       </div>
 
-      <section className="tool-section">
-        <div className="tool-section-heading"><span>Sources</span><small>Video & audio</small></div>
-        <div className="grid grid-cols-2 gap-2">
+      <div className="workspace-tools-scroll">
+      <section className="tool-section workspace-tool-group">
+        <div className="tool-section-heading"><span><b>01</b> Sources</span><small>Media & subtitles</small></div>
+        <div className="media-tool-grid">
         <input
           type="file"
           accept="video/*"
@@ -74,9 +76,10 @@ export default function WorkspaceTools() {
         <button
           onClick={() => videoInput.current?.click()}
           className="media-tool media-tool-video"
+          aria-label="Load up to 100 episodes"
+          title="Load up to 100 episodes"
         >
           <Upload size={20} className="text-blue-500" />
-          <span className="text-xs font-medium">Load Videos</span>
         </button>
 
         <input
@@ -93,10 +96,10 @@ export default function WorkspaceTools() {
         <button
           onClick={() => bgmInput.current?.click()}
           className="media-tool media-tool-music"
+          aria-label="Load background music"
           title="Load an audio file or use the audio track from a video"
         >
           <Music size={20} className="text-purple-500" />
-          <span className="text-xs font-medium">Load BGM</span>
         </button>
 
         <button
@@ -104,28 +107,29 @@ export default function WorkspaceTools() {
           disabled={!videoUrl || isSeparatingVocals}
           className={`media-tool media-tool-vocal ${isVocalReductionEnabled ? "is-active" : ""}`}
           aria-pressed={isVocalReductionEnabled}
+          aria-label={isSeparatingVocals ? "Removing vocals" : isVocalReductionEnabled ? "Restore original vocals" : "Remove vocals"}
           title="Separate vocals from the video with AI. Processing may take a few minutes. Click again to restore the original audio."
         >
           {isSeparatingVocals ? <Loader2 size={18} className="animate-spin" /> : isVocalReductionEnabled ? <MicOff size={18} /> : <Sparkles size={18} />}
-          <span className="text-xs font-medium">{isSeparatingVocals ? "Removing vocals..." : isVocalReductionEnabled ? "Vocals removed" : "Remove vocals"}</span>
         </button>
 
         <button
           onClick={toggleOriginalAudio}
           className={`media-tool media-tool-audio ${isOriginalAudioMuted ? "is-active" : ""}`}
           aria-pressed={isOriginalAudioMuted}
-          title="Mute the complete original audio track"
+          aria-label={isOriginalAudioMuted ? "Restore original audio" : "Mute original audio"}
+          title={isOriginalAudioMuted ? "Restore the complete original audio track" : "Mute the complete original audio track"}
         >
           {isOriginalAudioMuted ? <VolumeX size={20} className="text-red-400" /> : <Volume2 size={20} className="text-emerald-500" />}
-          <span className="text-xs font-medium">{isOriginalAudioMuted ? "All Muted" : "Mute All"}</span>
         </button>
 
         <button
           onClick={() => void exportSrt()}
           className="media-tool media-tool-export"
+          aria-label="Export subtitles as SRT"
+          title="Export subtitles as SRT"
         >
           <FileText size={20} className="text-cyan-500" />
-          <span className="text-xs font-medium">Export SRT</span>
         </button>
 
         <input
@@ -141,10 +145,11 @@ export default function WorkspaceTools() {
         />
         <button
           onClick={() => srtInput.current?.click()}
-          className="media-tool media-tool-import col-span-2"
+          className="media-tool media-tool-import"
+          aria-label="Import subtitles from SRT"
+          title="Import subtitles from SRT"
         >
           <FileInput size={20} className="text-amber-500" />
-          <span className="text-xs font-medium">Import Subtitles (SRT)</span>
         </button>
         </div>
         {isVocalReductionEnabled && (
@@ -166,20 +171,22 @@ export default function WorkspaceTools() {
               />
               <output htmlFor="vocal-reduction-volume">{Math.round(vocalReductionVolume * 100)}%</output>
             </div>
-            <p>AI-separated instrumental track. Some vocal residue may remain.</p>
           </div>
         )}
       </section>
 
-      <section className="tool-section">
-        <div className="tool-section-heading"><span>Graphics</span><small>Canvas overlays</small></div>
-        <div className="grid grid-cols-2 gap-2">
+      <section className="tool-section workspace-tool-group">
+        <div className="tool-section-heading"><span><b>02</b> Graphics</span><small>Canvas overlays</small></div>
+        <div className="overlay-tool-grid">
         {(["logo", "banner"] as const).map((kind) => {
           const overlay = kind === "logo" ? logo : banner;
           const label = kind === "logo" ? "Logo" : "Banner";
           return (
-            <div key={kind} className="overlay-upload min-w-0">
-              <label className={`media-tool media-tool-${kind} cursor-pointer relative focus-within:outline focus-within:outline-2 focus-within:outline-[var(--accent-primary)]`}>
+            <div key={kind} className={`overlay-upload overlay-tool-card min-w-0 ${overlay ? "is-loaded" : ""}`}>
+              <label
+                className={`media-tool media-tool-${kind} overlay-tool-trigger cursor-pointer relative focus-within:outline focus-within:outline-2 focus-within:outline-[var(--accent-primary)]`}
+                title={`${overlay ? "Replace" : "Add"} ${label.toLowerCase()}`}
+              >
                 <input
                   type="file"
                   accept={kind === "banner" ? "image/*,video/*,.gif" : "image/png,image/jpeg,.png,.jpg,.jpeg"}
@@ -191,51 +198,50 @@ export default function WorkspaceTools() {
                     event.target.value = "";
                   }}
                 />
-                {kind === "logo" ? <ImagePlus size={16} className="text-[var(--accent-text)]" /> : <PanelBottom size={18} className="text-[var(--accent-text)]" />}
-                <span className="flex flex-col gap-0.5"><span className="text-xs font-medium">{overlay ? `Replace ${label}` : `${label}`}</span></span>
-              </label>
-              {overlay && (
-                <div className="flex items-center gap-2 px-1 pt-2">
-                  {overlay.mediaType === "video" ? (
-                    <video src={overlay.url} muted className="w-7 h-7 rounded-[5px] object-contain bg-[var(--bg-hover)] shrink-0" />
+                {overlay ? (
+                  overlay.mediaType === "video" ? (
+                    <video src={overlay.url} muted className="overlay-tool-preview" />
                   ) : (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={overlay.url} alt="" className="w-7 h-7 rounded-[5px] object-contain bg-[var(--bg-hover)] shrink-0" />
-                  )}
-                  <span title={overlay.file.name} className="text-[10px] text-[var(--text-secondary)] truncate flex-1">{overlay.file.name}</span>
-                  <button onClick={() => removeOverlay(kind)} aria-label={`Remove ${label.toLowerCase()}`} className="p-1 rounded-[5px] text-[var(--text-muted)] hover:text-red-500"><X size={13} /></button>
+                    <img src={overlay.url} alt="" className="overlay-tool-preview" />
+                  )
+                ) : kind === "logo" ? <ImagePlus size={18} /> : <PanelBottom size={19} />}
+              </label>
+              {overlay && (
+                <div className="overlay-tool-meta">
+                  <span title={overlay.file.name}>{overlay.file.name}</span>
+                  <button onClick={() => removeOverlay(kind)} aria-label={`Remove ${label.toLowerCase()}`} title={`Remove ${label.toLowerCase()}`}><X size={13} /></button>
                 </div>
               )}
             </div>
           );
         })}
         </div>
-        <p className="tool-section-help">Banner supports images, GIFs, and videos up to 100 MB. Logo uses PNG or JPG.</p>
       </section>
 
-      <section className="tool-section">
-        <div className="tool-section-heading"><span>Effects</span><small>Preview controls</small></div>
+      <section className="tool-section workspace-tool-group">
+        <div className="tool-section-heading"><span><b>03</b> Effects</span><small>Preview controls</small></div>
         <div className="media-effects-panel">
+        <div className="effects-control-row">
         <button
           onClick={addBlurBox}
           disabled={!videoUrl}
           className="blur-box-button"
+          aria-label="Add blur box"
           title={videoUrl ? "Add a draggable censor area" : "Load a video before adding a blur box"}
         >
           <span className="blur-box-icon"><ScanLine size={16} /></span>
-          <span>Blur Box <span className="text-[var(--text-muted)]">(Censor)</span></span>
-          {blurBoxes.length > 0 && <span className="studio-badge ml-auto">{blurBoxes.length}</span>}
         </button>
         {blurBoxes.length > 0 && (
           <div className="blur-box-summary">
             <span>Drag or resize boxes directly on the preview.</span>
-            <button onClick={clearBlurBoxes}>Remove all</button>
+            <button onClick={clearBlurBoxes} aria-label="Remove all blur boxes" title="Remove all blur boxes"><X size={14} /></button>
           </div>
         )}
 
         <div className="subtitle-size-control">
           <div className="subtitle-size-heading">
-            <span><Type size={17} /> Subtitle Size</span>
+            <span className="subtitle-size-icon" aria-hidden="true" title="Subtitle size"><Type size={17} /></span>
             <output htmlFor="subtitle-size">{subtitleSize}px</output>
           </div>
           <input
@@ -249,10 +255,11 @@ export default function WorkspaceTools() {
             aria-label="Subtitle size"
             style={{ "--range-progress": `${((subtitleSize - 12) / 36) * 100}%` } as CSSProperties}
           />
-          <div className="subtitle-size-scale"><span>12</span><span>48</span></div>
+        </div>
         </div>
         </div>
       </section>
+      </div>
     </div>
   );
 }

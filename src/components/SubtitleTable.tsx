@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef } from "react";
-import { Loader2, Play, ListMusic, Users, Captions, ArrowRight, ChevronDown } from "lucide-react";
+import { Loader2, Play, ListMusic, Users, Captions, ArrowRight, ChevronDown, RefreshCw, Trash2 } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 import { parseTimeToSeconds, secondsToClock } from "@/lib/time";
 import type { VoiceProfileId } from "@/lib/types";
@@ -14,6 +14,7 @@ export default function SubtitleTable() {
     segments,
     setSegments,
     updateSegment,
+    deleteSegments,
     setAllVoices,
     selection,
     setSelection,
@@ -21,6 +22,7 @@ export default function SubtitleTable() {
     transcriptionStatus,
     isGeneratingAudio,
     cancelTranscription,
+    startTranscription,
     playSegment,
     videoFile,
     videoAds,
@@ -59,7 +61,16 @@ export default function SubtitleTable() {
     lastClickedIndex.current = index;
   };
 
-  const allSelected = segments.length > 0 && selection.length >= segments.length;
+  const selectedSegments = useMemo(
+    () => segments.filter((segment) => isSelected(segment.id)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [segments, selection],
+  );
+  const selectedSourceIds = useMemo(
+    () => Array.from(new Set(selectedSegments.map((segment) => segment.sourceVideoId ?? "primary"))),
+    [selectedSegments],
+  );
+  const allSelected = segments.length > 0 && segments.every((segment) => isSelected(segment.id));
   const videoLabels = useMemo(() => new Map<string | undefined, { label: string; name: string }>([
     [undefined, { label: "V1.1", name: videoFile?.name ?? "Main video 1" }],
     ...videoAds
@@ -97,8 +108,8 @@ export default function SubtitleTable() {
       </div>
 
       <div className="subtitle-panel studio-panel flex flex-col flex-1 overflow-hidden">
-        <div className="overflow-y-auto custom-scrollbar flex-1">
-          <table className="w-full text-left border-collapse text-sm relative min-w-[740px]">
+        <div className="overflow-auto custom-scrollbar flex-1 min-h-0">
+          <table className="caption-table w-full text-left border-collapse text-sm relative">
             <thead className="bg-[var(--bg-panel)] text-[var(--text-secondary)] text-[10px] tracking-wider uppercase font-semibold sticky top-0 z-10">
               <tr>
                 <th className="px-1 py-2 border-b border-[var(--border-color)] w-10 text-center bg-[var(--bg-panel)]">
@@ -128,7 +139,8 @@ export default function SubtitleTable() {
                 <th className="px-1 py-1 border-b border-[var(--border-color)] bg-[var(--bg-panel)]">Khmer transcript</th>
                 <th className="px-1 py-1 border-b border-[var(--border-color)] w-32 bg-[var(--bg-panel)]">Voice Profile</th>
                 <th className="px-1 py-1 border-b border-[var(--border-color)] w-28 text-center bg-[var(--bg-panel)]">Voice Speed</th>
-                <th className="px-1 py-1 border-b border-[var(--border-color)] w-28 text-center bg-[var(--bg-panel)]">Audio Status</th>
+                <th className="px-1 py-1 border-b border-[var(--border-color)] w-28 text-center bg-[var(--bg-panel)]">Status</th>
+                <th className="px-1 py-1 border-b border-[var(--border-color)] w-14 text-center bg-[var(--bg-panel)]">Delete</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-color)]">
@@ -139,7 +151,7 @@ export default function SubtitleTable() {
                   return (
                     <tr
                       key={segment.id}
-                      className="group transition-colors cursor-pointer hover:bg-[var(--bg-hover)]"
+                      className="caption-row group transition-colors cursor-pointer hover:bg-[var(--bg-hover)]"
                       data-selected={selected}
                       style={{ borderLeft: `3px solid ${selected ? "var(--accent-primary)" : "transparent"}` }}
                       onClick={(event) => toggleRow(index, event)}
@@ -172,8 +184,8 @@ export default function SubtitleTable() {
                         {secondsToClock(parseTimeToSeconds(segment.textEnd))}
                       </td>
                       <td className="px-1 py-2" onClick={(event) => event.stopPropagation()}>
-                        <input
-                          type="text"
+                        <textarea
+                          rows={2}
                           aria-label={`Subtitle ${index + 1} text`}
                           value={segment.text}
                           onChange={(event) => {
@@ -240,17 +252,30 @@ export default function SubtitleTable() {
                             onClick={() => playSegment(segment)}
                             className="p-1.5 rounded-[5px] transition-colors bg-[var(--bg-hover)] text-[var(--accent-text)] hover:brightness-110 mx-auto block border border-[var(--border-light)]"
                             title="Play generated Edge TTS"
+                            aria-label={`Play subtitle ${index + 1}`}
                           >
                             <Play size={14} />
                           </button>
                         )}
+                      </td>
+                      <td className="px-2 py-2 text-center" onClick={(event) => event.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => deleteSegments([segment.id])}
+                          disabled={isGeneratingAudio || isTranscribing}
+                          className="subtitle-delete-button"
+                          aria-label={`Delete subtitle ${index + 1}`}
+                          title="Delete this subtitle"
+                        >
+                          <Trash2 size={14} />
+                        </button>
                       </td>
                     </tr>
                   );
                 })
               ) : (
                 <tr>
-                  <td colSpan={8} className="px-4 py-16 text-center text-[var(--text-muted)]">
+                  <td colSpan={9} className="px-4 py-16 text-center text-[var(--text-muted)]">
                     {isTranscribing ? (
                       <div className="flex flex-col items-center gap-3">
                         <Loader2 size={32} className="animate-spin text-[var(--accent-text)]" />
@@ -273,9 +298,34 @@ export default function SubtitleTable() {
             </tbody>
           </table>
         </div>
-        <div className="subtitle-footer flex items-center justify-between gap-2 px-4 py-2.5 border-t border-[var(--border-color)] text-[10px] text-[var(--text-muted)]">
-          <span>{segments.filter(isSelectedSegment => isSelected(isSelectedSegment.id)).length} selected <span className="mx-2">·</span> {segments.filter(segment => segment.audioStatus === "ready").length} audio clips ready</span>
-          <span>Shift + click to select a range</span>
+        <div className="subtitle-footer flex items-center justify-between gap-3 px-4 py-2.5 border-t border-[var(--border-color)] text-[10px] text-[var(--text-muted)]">
+          <span>{selectedSegments.length} selected <span className="mx-2">·</span> {segments.filter(segment => segment.audioStatus === "ready").length} audio clips ready</span>
+          <div className="subtitle-footer-actions">
+            <span>Shift + click to select a range</span>
+            <button
+              type="button"
+              onClick={() => deleteSegments(selectedSegments.map((segment) => segment.id))}
+              disabled={selectedSegments.length === 0 || isGeneratingAudio || isTranscribing}
+              className="subtitle-footer-button subtitle-footer-delete"
+              title="Delete selected subtitles"
+            >
+              <Trash2 size={13} /> Delete selected
+            </button>
+            <button
+              type="button"
+              onClick={() => isTranscribing
+                ? cancelTranscription()
+                : void startTranscription(selectedSourceIds.length > 0 ? selectedSourceIds : undefined)}
+              disabled={!isTranscribing && (!videoFile || isGeneratingAudio)}
+              className={`subtitle-footer-button subtitle-footer-transcribe ${isTranscribing ? "is-running" : ""}`}
+              title={selectedSourceIds.length > 0
+                ? "Replace subtitles by transcribing the selected subtitle source video again"
+                : "Transcribe all main videos again"}
+            >
+              {isTranscribing ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+              {isTranscribing ? "Stop" : selectedSourceIds.length > 0 ? `Transcribe Again (${selectedSourceIds.length})` : "Transcribe Again"}
+            </button>
+          </div>
         </div>
       </div>
     </>

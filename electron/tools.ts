@@ -49,10 +49,21 @@ export function getPythonPath(): string {
   );
   if (fs.existsSync(localPython)) return localPython;
 
-  const dir = getToolsDir();
-  if (dir) {
-    const candidate = path.join(dir, "python", isWindows ? "python.exe" : "python");
-    if (fs.existsSync(candidate)) return candidate;
+  const toolCandidates: Array<string | undefined> = [
+    process.env.DAI_TOOLS_DIR,
+    process.resourcesPath ? path.join(process.resourcesPath, "tools") : undefined,
+    path.join(app.getAppPath(), "tools"),
+    path.join(app.getAppPath(), "..", "tools"),
+    path.join(process.cwd(), "tools"),
+    path.join(process.cwd(), "..", "tools"),
+  ];
+  for (const dir of toolCandidates) {
+    if (!dir) continue;
+    const candidates = isWindows
+      ? [path.join(dir, "python", "python.exe")]
+      : [path.join(dir, "python", "bin", "python3"), path.join(dir, "python", "bin", "python"), path.join(dir, "python", "python")];
+    const candidate = candidates.find((item) => fs.existsSync(item));
+    if (candidate) return candidate;
   }
   return isWindows ? "python" : "python3";
 }
@@ -60,5 +71,22 @@ export function getPythonPath(): string {
 export function getSeparationPythonPath(): string {
   if (process.env.DAI_SEPARATION_PYTHON_PATH) return process.env.DAI_SEPARATION_PYTHON_PATH;
   const local = path.join(app.getAppPath(), ".venv-separation", isWindows ? "Scripts/python.exe" : "bin/python");
-  return fs.existsSync(local) ? local : getPythonPath();
+  if (fs.existsSync(local)) return local;
+  const toolCandidates: Array<string | undefined> = [
+    process.env.DAI_TOOLS_DIR,
+    process.resourcesPath ? path.join(process.resourcesPath, "tools") : undefined,
+    path.join(app.getAppPath(), "tools"),
+    path.join(app.getAppPath(), "..", "tools"),
+    path.join(process.cwd(), "tools"),
+    path.join(process.cwd(), "..", "tools"),
+  ];
+  for (const dir of toolCandidates) {
+    if (!dir) continue;
+    const candidates = isWindows
+      ? [path.join(dir, "python-separation", "python.exe")]
+      : [path.join(dir, "python-separation", "bin", "python3"), path.join(dir, "python-separation", "bin", "python")];
+    const candidate = candidates.find((item) => fs.existsSync(item));
+    if (candidate) return candidate;
+  }
+  return getPythonPath();
 }

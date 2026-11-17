@@ -24,7 +24,7 @@ test("Python resolution uses the project environment and honors explicit overrid
   });
   const { getPythonPath } = require("../electron/dist/tools");
   const windows = process.platform === "win32";
-  const bundled = path.join(root, "tools", "python", windows ? "python.exe" : "python");
+  const bundled = path.join(root, "tools", "python", windows ? "python.exe" : "bin/python3");
   fs.mkdirSync(path.dirname(bundled), { recursive: true });
   fs.writeFileSync(path.join(root, "tools", windows ? "ffmpeg.exe" : "ffmpeg"), "");
   fs.writeFileSync(bundled, "");

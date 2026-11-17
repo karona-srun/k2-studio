@@ -643,11 +643,11 @@ export default function VideoPreview() {
             type="button"
             className="preview-empty flex flex-col items-center gap-3 px-6 text-center cursor-pointer"
             onClick={() => videoInputRef.current?.click()}
-            aria-label="Load videos"
+            aria-label="Load up to 100 episodes"
           >
             <div className="preview-empty-icon"><Film size={25} strokeWidth={1.5} /></div>
-            <div><p className="text-sm font-medium text-slate-300">Your video starts here</p>
-            <p className="text-xs text-slate-400 mt-1.5">Load a video below to begin dubbing.</p></div>
+            <div><p className="text-sm font-medium text-slate-300">Your episodes start here</p>
+            <p className="text-xs text-slate-400 mt-1.5">Load one video or a batch of up to 100 episodes.</p></div>
           </button>
         )}
       </div>

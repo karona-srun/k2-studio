@@ -1,5 +1,9 @@
 import express, { type Express, type Request, type Response } from "express";
 import cors from "cors";
+import { MAX_ADDITIONAL_CLIPS } from "./processing-limits";
+import { ttsErrorMessage } from "./tts-errors";
+import { parseRenderPayload } from "./validation";
+import { localRequestGuard } from "./http-security";
 import multer from "multer";
 import ffmpeg from "fluent-ffmpeg";
 import { spawn } from "child_process";
@@ -48,7 +52,8 @@ function resolveAudioFile(audioDir: string, file: string): string | null {
 
 export function createServer(outDir: string): Express {
   const app = express();
-  app.use(cors());
+  app.use(localRequestGuard);
+  app.use(cors({ origin: true }));
   app.use(express.json({ limit: "50mb" }));
 
   const ffmpegPath = getFfmpegPath();
@@ -60,20 +65,20 @@ export function createServer(outDir: string): Express {
   const defaultAudioDir = path.join(os.tmpdir(), "dai-dubber-audio");
   fs.mkdirSync(defaultAudioDir, { recursive: true });
   const generatedAudioFiles = new Map<string, string>();
+  const renderedFiles = new Set<string>();
 
   const uploadsDir = path.join(os.tmpdir(), "dai-dubber-uploads");
   fs.mkdirSync(uploadsDir, { recursive: true });
 
-  // Materialise the python helper on disk (works both in dev and inside an asar).
-  const pythonScriptPath = path.join(os.tmpdir(), "dai-dubber-tts.py");
-  try {
-    const bundled = path.join(__dirname, "..", "python", "tts.py");
-    const source = fs.existsSync(bundled)
-      ? fs.readFileSync(bundled, "utf8")
-      : "import argparse, asyncio, edge_tts\nprint('tts helper missing')\n";
-    fs.writeFileSync(pythonScriptPath, source, "utf8");
-  } catch (error) {
-    console.error("Failed to prepare TTS helper script:", error);
+  const bundledTtsScript = path.join(__dirname, "..", "python", "tts.py");
+
+  // Give every request an immutable helper copy. This avoids running a stale
+  // temp script after an app update and prevents concurrent requests racing.
+  function prepareTtsHelper(): string {
+    if (!fs.existsSync(bundledTtsScript)) throw new Error("The bundled TTS helper is missing. Reinstall K2 Studio.");
+    const target = path.join(uploadsDir, `tts-${randomUUID()}.py`);
+    fs.copyFileSync(bundledTtsScript, target);
+    return target;
   }
 
   const upload = multer({
@@ -81,8 +86,138 @@ export function createServer(outDir: string): Express {
     limits: { fileSize: 1024 * 1024 * 1024 },
   });
 
+  app.post("/api/transcription-audio", upload.single("videoFile"), (req, res) => {
+    const input = req.file;
+    if (!input) {
+      res.status(400).json({ error: "Choose a video first." });
+      return;
+    }
+
+    const output = path.join(uploadsDir, `transcription-${randomUUID()}.mp3`);
+    const remove = (file: string) => { try { fs.unlinkSync(file); } catch { /* already removed */ } };
+    const cleanup = () => {
+      remove(input.path);
+      remove(output);
+    };
+    const child = spawn(ffmpegPath, [
+      "-hide_banner", "-loglevel", "error", "-y",
+      "-threads", "0",
+      "-i", input.path,
+      "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k",
+      "-threads", "0",
+      output,
+    ], { windowsHide: true });
+    let stderr = "";
+    let finished = false;
+
+    child.stderr.on("data", (data) => { stderr = (stderr + data.toString()).slice(-4000); });
+    child.once("error", (error) => {
+      finished = true;
+      cleanup();
+      if (!res.headersSent && !res.destroyed) {
+        res.status(500).json({ error: `Could not start FFmpeg: ${error.message}` });
+      }
+    });
+    child.once("close", (code) => {
+      if (finished) return;
+      finished = true;
+      remove(input.path);
+      if (code !== 0 || !fs.existsSync(output)) {
+        remove(output);
+        if (!res.headersSent && !res.destroyed) {
+          res.status(400).json({
+            error: stderr || "The selected video has no readable audio track.",
+          });
+        }
+        return;
+      }
+      res.type("audio/mpeg");
+      res.sendFile(output, (error) => {
+        remove(output);
+        if (error && !res.headersSent) res.status(500).end();
+      });
+    });
+    res.once("close", () => {
+      if (!finished) {
+        finished = true;
+        child.kill();
+        cleanup();
+      }
+    });
+  });
+
   const separatedVideos = new Map<string, string>();
   let separationBusy = false;
+
+  /**
+   * Shared helper: spawn the Python vocal-separator and optionally stream
+   * JSON progress lines to an SSE response while the process runs.
+   * Returns a Promise that resolves with the served URL or rejects with an
+   * error message string.
+   */
+  function runSeparation(
+    inputPath: string,
+    onProgress?: (stage: string, pct: number) => void,
+  ): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const name = `instrumental-${randomUUID()}.mp4`;
+      const output = path.join(defaultAudioDir, name);
+      const script = path.join(uploadsDir, `separator-${randomUUID()}.py`);
+      try {
+        fs.copyFileSync(path.join(__dirname, "..", "python", "separate_vocals.py"), script);
+      } catch (err) {
+        reject(`Could not prepare vocal separator: ${String(err)}`);
+        return;
+      }
+      const python = getSeparationPythonPath();
+      const pythonRoot = process.platform === "win32" ? path.dirname(python) : path.dirname(path.dirname(python));
+      const modelCache = path.join(pythonRoot, "models");
+      const child = spawn(python, [script, "--input", inputPath, "--output", output, "--ffmpeg", ffmpegPath], {
+        windowsHide: true,
+        env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", ...(fs.existsSync(modelCache) ? { TORCH_HOME: modelCache } : {}) },
+      });
+
+      let stderr = "";
+      let stdoutBuf = "";
+      child.stderr.on("data", (data: Buffer) => { stderr = (stderr + data.toString()).slice(-6000); });
+      child.stdout.on("data", (data: Buffer) => {
+        stdoutBuf += data.toString();
+        const lines = stdoutBuf.split("\n");
+        stdoutBuf = lines.pop() ?? "";
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("{")) continue;
+          try {
+            const msg = JSON.parse(trimmed) as { stage?: string; pct?: number };
+            if (typeof msg.stage === "string" && typeof msg.pct === "number") {
+              onProgress?.(msg.stage, msg.pct);
+            }
+          } catch { /* non-JSON stdout line, ignore */ }
+        }
+      });
+
+      const remove = (f: string) => { try { fs.unlinkSync(f); } catch { /* already gone */ } };
+      child.once("error", () => {
+        reject("Could not start vocal separation. Run npm run setup:separation and restart the app.");
+      });
+      child.once("close", (code) => {
+        remove(script);
+        if (code === 0 && fs.existsSync(output)) {
+          separatedVideos.set(name, output);
+          generatedAudioFiles.set(name, output);
+          resolve(`/api/audio/${name}`);
+        } else {
+          remove(output);
+          const detail = stderr.includes("Vocal separator is not installed")
+            ? "Vocal removal is unavailable because its bundled AI runtime is incomplete. Reinstall K2 Studio using the latest installer."
+            : stderr || "Vocal separation failed.";
+          reject(detail);
+        }
+      });
+    });
+  }
+
+  /** Legacy JSON endpoint — kept for compatibility. */
   app.post("/api/separate-vocals", upload.single("videoFile"), (req, res) => {
     const input = req.file;
     if (!input) { res.status(400).json({ error: "Choose a video first." }); return; }
@@ -93,42 +228,61 @@ export function createServer(outDir: string): Express {
       return;
     }
     separationBusy = true;
-    const name = `instrumental-${randomUUID()}.mp4`;
-    const output = path.join(defaultAudioDir, name);
-    const script = path.join(uploadsDir, `separator-${randomUUID()}.py`);
-    try {
-      fs.copyFileSync(path.join(__dirname, "..", "python", "separate_vocals.py"), script);
-    } catch (error) {
-      separationBusy = false;
+    runSeparation(input.path)
+      .then((url) => {
+        separationBusy = false;
+        remove(input.path);
+        if (!res.headersSent && !res.destroyed) res.json({ url });
+      })
+      .catch((errMsg: string) => {
+        separationBusy = false;
+        remove(input.path);
+        if (!res.headersSent && !res.destroyed) res.status(500).json({ error: errMsg });
+      });
+  });
+
+  /**
+   * SSE endpoint: streams real-time progress events while separating vocals.
+   * Events:
+   *   data: {"stage":"loading"|"extracting"|"separating"|"muxing", "pct":0..1}
+   *   data: {"done":true,"url":"/api/audio/..."}
+   *   data: {"error":"..."}
+   */
+  app.post("/api/separate-vocals-stream", upload.single("videoFile"), (req, res) => {
+    const input = req.file;
+    if (!input) { res.status(400).json({ error: "Choose a video first." }); return; }
+    const remove = (file: string) => { try { fs.unlinkSync(file); } catch { /* already removed */ } };
+    if (separationBusy) {
       remove(input.path);
-      res.status(500).json({ error: `Could not prepare vocal separator: ${String(error)}` });
+      res.status(409).json({ error: "Another video is being separated. Please try again when it finishes." });
       return;
     }
-    const python = getSeparationPythonPath();
-    const modelCache = path.join(path.dirname(path.dirname(python)), "models");
-    const child = spawn(python, [script, "--input", input.path, "--output", output, "--ffmpeg", ffmpegPath], {
-      windowsHide: true,
-      env: { ...process.env, ...(fs.existsSync(modelCache) ? { TORCH_HOME: modelCache } : {}) },
-    });
-    let stderr = "";
-    child.stderr.on("data", (data) => { stderr = (stderr + data.toString()).slice(-6000); });
-    res.once("close", () => { if (!res.writableEnded) child.kill(); });
-    child.once("error", () => {
-      if (!res.headersSent && !res.destroyed) res.status(500).json({ error: "Could not start vocal separation. Run npm run setup:separation and restart the app." });
-    });
-    child.once("close", (code) => {
-      separationBusy = false;
-      remove(input.path);
-      remove(script);
-      if (code === 0 && fs.existsSync(output) && !res.destroyed) {
-        separatedVideos.set(name, output);
-        generatedAudioFiles.set(name, output);
-        res.json({ url: `/api/audio/${name}` });
-      } else {
-        remove(output);
-        if (!res.headersSent && !res.destroyed) res.status(500).json({ error: stderr || "Vocal separation failed. Run npm run setup:separation and try again." });
-      }
-    });
+    separationBusy = true;
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders();
+
+    const send = (payload: object) => {
+      if (!res.destroyed) res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    runSeparation(input.path, (stage, pct) => send({ stage, pct }))
+      .then((url) => {
+        separationBusy = false;
+        remove(input.path);
+        send({ done: true, url });
+        res.end();
+      })
+      .catch((errMsg: string) => {
+        separationBusy = false;
+        remove(input.path);
+        send({ error: errMsg });
+        res.end();
+      });
+
+    // The worker owns this lock, even if the client disconnects.
   });
 
   app.post("/api/open-folder", async (req: Request, res: Response) => {
@@ -143,14 +297,16 @@ export function createServer(outDir: string): Express {
   });
 
   app.post("/api/generate-audio", (req: Request, res: Response) => {
-    const { text, gender, tempPath, index } = req.body as {
+    const { text, gender, tempPath, index } = (req.body ?? {}) as {
       text?: string;
       gender?: string;
       tempPath?: string;
       index?: string;
     };
 
-    if (!text) {
+    if (typeof text !== "string" || !text.trim() ||
+        (gender !== undefined && typeof gender !== "string") ||
+        (tempPath !== undefined && typeof tempPath !== "string")) {
       res.status(400).json({ success: false, error: "Text is required." });
       return;
     }
@@ -165,33 +321,50 @@ export function createServer(outDir: string): Express {
       return;
     }
 
-    const fileName = `seg_${sanitizeName(String(index || Date.now()))}_${Date.now()}.mp3`;
+    const fileName = `seg_${sanitizeName(String(index || "audio"))}_${randomUUID()}.mp3`;
     const outputPath = path.join(audioDir, fileName);
+    let pythonScriptPath: string;
+    try {
+      pythonScriptPath = prepareTtsHelper();
+    } catch (error) {
+      res.status(500).json({ success: false, error: error instanceof Error ? error.message : "Could not prepare speech generation." });
+      return;
+    }
+
+    const cleanup = () => {
+      try { fs.unlinkSync(pythonScriptPath); } catch { /* already removed */ }
+      if (!generatedAudioFiles.has(fileName)) {
+        try { fs.unlinkSync(outputPath); } catch { /* no partial output */ }
+      }
+    };
 
     const child = spawn(
       pythonPath,
-      [pythonScriptPath, "--text", text, "--voice", profile.voice, "--output", outputPath, `--rate=${profile.rate}`, `--pitch=${profile.pitch}`],
-      { windowsHide: true },
+      ["-B", pythonScriptPath, "--text", text, "--voice", profile.voice, "--output", outputPath, `--rate=${profile.rate}`, `--pitch=${profile.pitch}`],
+      { windowsHide: true, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } },
     );
 
     let stderr = "";
     child.stderr.on("data", (data) => {
-      stderr += data.toString();
+      stderr = (stderr + data.toString()).slice(-6000);
     });
 
     child.on("error", (error) => {
+      cleanup();
       if (!res.headersSent) {
         res.status(500).json({ success: false, error: `Could not start Python (${pythonPath}): ${error.message}. Run npm run setup:python and restart the app.` });
       }
     });
 
     child.on("close", (code) => {
-      if (res.headersSent) return;
-      if (code === 0 && fs.existsSync(outputPath)) {
+      if (res.headersSent) { cleanup(); return; }
+      if (code === 0 && fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0) {
         generatedAudioFiles.set(fileName, outputPath);
+        cleanup();
         res.json({ success: true, url: `/api/audio/${fileName}?v=1` });
       } else {
-        res.status(500).json({ success: false, error: stderr || `Edge TTS exited with code ${code}` });
+        cleanup();
+        res.status(500).json({ success: false, error: ttsErrorMessage(stderr, code) });
       }
     });
   });
@@ -214,7 +387,7 @@ export function createServer(outDir: string): Express {
       { name: "logoFile", maxCount: 1 },
       { name: "bannerFile", maxCount: 1 },
       { name: "videoAdFile", maxCount: 1 },
-      { name: "videoAdFiles", maxCount: 20 },
+      { name: "videoAdFiles", maxCount: MAX_ADDITIONAL_CLIPS },
     ]),
     async (req: Request, res: Response) => {
       const files = (req.files ?? {}) as MulterFiles;
@@ -238,10 +411,17 @@ export function createServer(outDir: string): Express {
 
       let payload: RenderPayload;
       try {
-        payload = JSON.parse(req.body.data) as RenderPayload;
+        payload = parseRenderPayload(JSON.parse(req.body.data));
       } catch {
         cleanup();
         res.status(400).json({ success: false, error: "Invalid render payload." });
+        return;
+      }
+
+      const expectedClips = payload.videoAds?.length ?? (payload.videoAd ? 1 : 0);
+      if (videoAdFiles.length !== expectedClips) {
+        cleanup();
+        res.status(400).json({ success: false, error: "The uploaded clips do not match the timeline. Retry the export." });
         return;
       }
 
@@ -478,6 +658,7 @@ export function createServer(outDir: string): Express {
         })
         .on("end", () => {
           cleanup();
+          renderedFiles.add(outputPath);
           res.json({
             success: true,
             downloadUrl: `/api/download?file=${encodeURIComponent(outputPath)}`,
@@ -489,7 +670,7 @@ export function createServer(outDir: string): Express {
 
   app.get("/api/download", (req: Request, res: Response) => {
     const file = String(req.query.file || "");
-    if (!file || !fs.existsSync(file)) {
+    if (!file || !renderedFiles.has(file) || !fs.existsSync(file)) {
       res.status(404).send("Not found");
       return;
     }

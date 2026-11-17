@@ -2,13 +2,90 @@ import type { GenerateAudioRequest, GenerateAudioResponse, RenderResponse } from
 
 export const API_BASE = "http://localhost:3001";
 
-export async function separateVideoVocals(file: File, signal: AbortSignal): Promise<string> {
+/**
+ * Extract a small mono speech track before sending media to Gemini. Long video
+ * files are expensive to upload and process, while transcription only needs
+ * their audio.
+ */
+export async function prepareTranscriptionAudio(file: File, signal: AbortSignal): Promise<File> {
   const form = new FormData();
   form.append("videoFile", file);
-  const response = await fetch(`${API_BASE}/api/separate-vocals`, { method: "POST", body: form, signal });
-  const result = await response.json();
-  if (!response.ok || !result.url) throw new Error(result.error || "Vocal separation failed.");
-  return result.url;
+  const response = await fetch(`${API_BASE}/api/transcription-audio`, {
+    method: "POST",
+    body: form,
+    signal,
+  });
+
+  if (!response.ok) {
+    const body = await response.text();
+    let message = body;
+    try {
+      const result = JSON.parse(body) as { error?: string };
+      message = result.error || body;
+    } catch { /* use the plain response body */ }
+    throw new Error(message || "Could not prepare audio for transcription.");
+  }
+
+  const blob = await response.blob();
+  const baseName = file.name.replace(/\.[^/.]+$/, "") || "video";
+  return new File([blob], `${baseName}-speech.mp3`, { type: "audio/mpeg" });
+}
+
+export async function separateVideoVocals(
+  file: File,
+  signal: AbortSignal,
+  onProgress?: (stage: string, pct: number) => void,
+): Promise<string> {
+  const form = new FormData();
+  form.append("videoFile", file);
+
+  // Use the SSE streaming endpoint so the UI can show real-time progress.
+  const response = await fetch(`${API_BASE}/api/separate-vocals-stream`, {
+    method: "POST",
+    body: form,
+    signal,
+  });
+
+  if (!response.ok || !response.body) {
+    // Fall back to the plain JSON response body for error messages.
+    let errMsg = "Vocal separation failed.";
+    try {
+      const json = await response.json() as { error?: string };
+      if (json.error) errMsg = json.error;
+    } catch { /* ignore */ }
+    throw new Error(errMsg);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    // SSE frames are separated by "\n\n"; each frame starts with "data: ".
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop() ?? "";
+
+    for (const frame of frames) {
+      const dataLine = frame.split("\n").find((l) => l.startsWith("data: "));
+      if (!dataLine) continue;
+      let msg: { stage?: string; pct?: number; done?: boolean; url?: string; error?: string };
+      try {
+        msg = JSON.parse(dataLine.slice(6)) as typeof msg;
+      } catch { continue; }
+
+      if (msg.error) throw new Error(msg.error);
+      if (msg.done && msg.url) return msg.url;
+      if (typeof msg.stage === "string" && typeof msg.pct === "number") {
+        onProgress?.(msg.stage, msg.pct);
+      }
+    }
+  }
+
+  throw new Error("Vocal separation ended without a result.");
 }
 
 export function mediaUrl(pathOrUrl: string): string {

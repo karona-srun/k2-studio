@@ -1,5 +1,5 @@
 import type { VoiceProfileId } from "../../electron/voice-profiles";
-import type { OverlayKind, OverlayPlacement } from "../../electron/overlay-layout";
+import type { OverlayPlacement } from "../../electron/overlay-layout";
 export type { VoiceProfileId } from "../../electron/voice-profiles";
 
 export type Gender = "Male" | "Female";
@@ -15,13 +15,7 @@ export interface ImageOverlay {
   placement: OverlayPlacement | null;
 }
 
-export interface BlurBox {
-  id: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+export type { BlurBox, RenderAudioTrack, RenderBgm, RenderPayload } from "../../electron/types";
 
 export interface SubtitleSegment {
   id: string;
@@ -78,34 +72,6 @@ export interface AppSettings {
   tempPath: string;
   exportPath: string;
   apiKeys: string[];
-}
-
-export interface RenderAudioTrack {
-  file: string;
-  start: number;
-  speed: number;
-  duration: number;
-}
-
-export interface RenderBgm {
-  name: string;
-  start: number;
-  volume: number;
-  isMuted: boolean;
-}
-
-export interface RenderPayload {
-  audioTracks: RenderAudioTrack[];
-  bgmTrack: RenderBgm | null;
-  blurBoxes: BlurBox[];
-  overlayPlacements?: Partial<Record<OverlayKind, OverlayPlacement>>;
-  videoAds?: { start: number; duration: number; track?: "main" | "ad"; vocalReductionVideo?: string }[];
-  isOriginalAudioMuted: boolean;
-  vocalReductionStrength?: number;
-  vocalReductionVolume?: number;
-  vocalReductionVideo?: string;
-  outputFileName: string;
-  exportPath: string;
 }
 
 export interface GenerateAudioRequest {

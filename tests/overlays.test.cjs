@@ -163,7 +163,7 @@ test("render API places logo and banner correctly, retains transparency and audi
   const invalid = new FormData();
   invalid.append("videoFile", new Blob([fs.readFileSync(path.join(root, "video.mp4"))]), "video.mp4");
   invalid.append("logoFile", new Blob(["not an image"]), "bad.png");
-  invalid.append("data", JSON.stringify({ exportPath: root, audioTracks: [] }));
+  invalid.append("data", JSON.stringify({ exportPath: root, outputFileName: "invalid.mp4", audioTracks: [], bgmTrack: null, isOriginalAudioMuted: false }));
   const rejected = await fetch(`${base}/api/render`, { method: "POST", body: invalid });
   assert.equal(rejected.status, 400);
   assert.match((await rejected.json()).error, /Could not prepare video overlays/);

@@ -112,6 +112,20 @@ test("transcription randomizes API keys and switches immediately after HTTP 503"
   assert.equal(keyAttempts.length, 2);
   assert.match(keyAttempts[1].reason, /503/);
   assert.equal(segments[0].text, "សួស្តី");
+
+  uploadAttempts.length = 0;
+  await transcribeVideo({
+    videoFile: { type: "video/mp4" }, apiKeys: ["key-a", "key-b"], model: "test-model",
+    videoDuration: 10, signal: new AbortController().signal, apiKeyOffset: 0,
+  });
+  assert.deepEqual(uploadAttempts, ["key-a"], "the first parallel route should start with the first key");
+
+  uploadAttempts.length = 0;
+  await transcribeVideo({
+    videoFile: { type: "video/mp4" }, apiKeys: ["key-a", "key-b"], model: "test-model",
+    videoDuration: 10, signal: new AbortController().signal, apiKeyOffset: 1,
+  });
+  assert.deepEqual(uploadAttempts, ["key-b", "key-a"], "the second route should start with the next key and retain failover");
 });
 
 test("audio API passes every profile through the Python CLI to Edge TTS", async (t) => {

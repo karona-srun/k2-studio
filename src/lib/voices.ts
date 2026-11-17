@@ -12,17 +12,18 @@ export const GEMINI_MODELS: GeminiModelGroup[] = [
     ],
   },
   {
+    label: "Gemini 3.1 / 3.6",
+    options: [
+      { value: "gemini-3.6-flash", label: "Gemini 3.6 Flash" },
+      { value: "gemini-3.5-flash", label: "Gemini 3.5 Flash" },
+      { value: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash Lite" },
+    ],
+  },
+  {
     label: "Gemini 2.5",
     options: [
       { value: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite" },
       { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
-    ],
-  },
-  {
-    label: "Gemini 2.0 / Legacy",
-    options: [
-      { value: "gemini-2.0-flash", label: "Gemini 2.0 Flash" },
-      { value: "gemini-1.5-flash", label: "Gemini 1.5 Flash" },
     ],
   },
 ];

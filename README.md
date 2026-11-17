@@ -1,4 +1,4 @@
-# K2 Tools FREE (Khmer Edition) — TypeScript / Next.js / Electron Rebuild
+# K2 Studio FREE (Khmer Edition) — TypeScript / Next.js / Electron Rebuild
 
 A complete rebuild of the original Vite + Electron + Python application using:
 - **Next.js 14** (App Router, static export)
@@ -13,6 +13,7 @@ A complete rebuild of the original Vite + Electron + Python application using:
 - Add a PNG/JPG logo at the top-left and a banner at the bottom (up to 10 MB each); preview, replace, or remove them under Media & Subtitles. Both are included in exported videos.
 - Add draggable, resizable blur boxes to censor regions in the preview and exported video, and adjust the subtitle preview from 12–48 px.
 - Transcribe & translate video to Khmer via **Google Gemini** (failover across multiple API keys)
+- Long videos are converted locally to a compact mono speech track before upload, reducing transcription upload and processing time
 - Edit subtitles in a spreadsheet-style table with inline Khmer text editing
 - Ten voice profiles with distinct pitch/rate settings, including adults, grandparents, children, young adults, and narrators
 - Generate TTS audio via Edge-TTS (bundled Python)
@@ -91,12 +92,12 @@ npm run dist:mac # macOS .dmg installer and .zip archive
 
 Output appears in `release/` and includes the operating system and CPU architecture in the filename. Build the Windows installer on Windows and the macOS installer on macOS; macOS code signing/notarization requires an Apple Developer certificate and credentials.
 
-The `extraResources` config copies the sibling `tools/` folder into the installed app so FFmpeg and Python are available at runtime. Before building, place platform-compatible tools there:
+The distribution commands automatically prepare two verified portable runtimes for the current build platform: Python 3.12 with `edge-tts`, and Python 3.11 with Demucs, PyTorch, NumPy, and the `htdemucs` model. Both are copied under `tools/` into the installed app. Build each installer on its target operating system. You may also place platform-compatible FFmpeg tools there:
 
-- Windows: `ffmpeg.exe`, `ffprobe.exe`, and `python/python.exe`
-- macOS: `ffmpeg`, `ffprobe`, and optionally `python/python`
+- Windows: `tools/ffmpeg.exe` and `tools/ffprobe.exe`
+- macOS: `tools/ffmpeg` and `tools/ffprobe`
 
-The Python helper script used by TTS is included automatically. If the sibling `tools/` folder is unavailable, remove that `extraResources` entry and ensure FFmpeg, FFprobe, Python 3, and `edge-tts` are installed on the target computer.
+The Python helper and its interpreter are included automatically. On macOS, the build creates the app first, applies a final signature with Electron's JIT entitlements, then creates and verifies the DMG and ZIP with native macOS tools. Running `npm run dist`, `npm run dist:mac`, or `npm run dist:win` fails before packaging if its runtime or signature checks fail.
 
 ---
 
@@ -149,8 +150,10 @@ dai-dubber/
 ---
 
 ## Architecture Notes
+
+See [the architecture review](docs/architecture.md) for implemented boundaries and the next refactoring steps.
 - **Renderer** is a **static Next.js export** (`out/`). In production Electron loads `http://localhost:3001` which serves `out/` + the API.
-- **Main process** starts an Express server on **127.0.0.1:3001** with CORS enabled.
+- **Main process** starts an Express server on **127.0.0.1:3001** with browser origins restricted to the local development and production app.
 - **IPC** is HTTP-based (same as original) — keeps the renderer decoupled and simple.
 - **TTS** runs `electron/python/tts.py` with the selected profile's voice, pitch, and rate. Ten profiles are available for each subtitle or for all lines: Man, Woman, Grandfather, Grandmother, Boy, Girl, Young man, Young woman, Male narrator, and Female narrator.
   - Male profiles use `km-KH-PisethNeural`; female profiles use `km-KH-SreymomNeural`.
@@ -176,7 +179,7 @@ dai-dubber/
 | Key | Description |
 |-----|-------------|
 | `aiDubberApiKeys` | Array of Gemini API keys (failover order) |
-| `aiDubberModel`   | Selected Gemini model (default `gemini-2.0-flash`; app will retry supported Gemini models if the chosen one is unavailable) |
+| `aiDubberModel`   | Selected Gemini model (default `gemini-3.5-flash-lite`; app will retry supported Gemini models if the chosen one is unavailable) |
 | `aiDubberTempPath` | Folder for generated TTS audio (blank uses the system temp folder's `dai-dubber-audio` on macOS/Linux, `C:\Temp\AIDubber` on Windows) |
 | `aiDubberExportPath` | Output folder for rendered video (blank uses `~/Downloads/AIDubber` on macOS/Linux, `C:\Export\AIDubber` on Windows) |
 | `aiDubberThemeDark` / `aiDubberThemeLight` | Custom colour palettes |
@@ -199,4 +202,4 @@ The exact prompt used (from the original app) is embedded in `src/lib/gemini.ts`
 ---
 
 ## License
-MIT — rebuilt for educational / personal use. Original "K2 Tools FREE" branding and assets belong to **Karona**.
+MIT — rebuilt for educational / personal use. Original "K2 Studio FREE" branding and assets belong to **Karona**.

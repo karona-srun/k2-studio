@@ -1,6 +1,14 @@
 "use client";
 
 import {
+  MAX_ADDITIONAL_CLIPS,
+  MAX_EPISODES,
+  MEDIA_IMPORT_CONCURRENCY,
+  VOICE_CONCURRENCY,
+  getTranscriptionConcurrency,
+} from "../../electron/processing-limits";
+import { isVideoFile, prepareVideo, settleInBatches, releaseImportedVideos } from "@/lib/media-import";
+import {
   createContext,
   useCallback,
   useContext,
@@ -44,7 +52,7 @@ import {
   saveGlassBlur,
   saveReduceMotion,
 } from "@/lib/storage";
-import { fetchAudioDuration, generateAudio, mediaUrl, openFolder, renderVideo, separateVideoVocals } from "@/lib/api";
+import { fetchAudioDuration, generateAudio, mediaUrl, openFolder, prepareTranscriptionAudio, renderVideo, separateVideoVocals } from "@/lib/api";
 import { transcribeVideo, TranscriptionCancelled } from "@/lib/gemini";
 import { parseTimeToSeconds, clampSeconds } from "@/lib/time";
 import {
@@ -131,6 +139,8 @@ interface AppContextValue {
   setVocalReductionVolume: (volume: number) => void;
   toggleVocalReduction: () => Promise<void>;
   isSeparatingVocals: boolean;
+  separationProgress: number; // 0–1 overall progress during vocal separation
+  separationStage: string;    // human-readable stage label
   vocalReductionSources: Record<string, string>;
   showSubtitles: boolean;
   toggleShowSubtitles: () => void;
@@ -145,6 +155,7 @@ interface AppContextValue {
   history: SubtitleSegment[][];
   restoreSnapshot: (snapshot: SubtitleSegment[]) => void;
   updateSegment: (id: string, patch: Partial<SubtitleSegment>) => void;
+  deleteSegments: (ids: string[]) => void;
   setAllVoices: (gender: VoiceProfileId) => void;
   importSrt: (file: File) => Promise<void>;
   exportSrt: () => Promise<void>;
@@ -157,13 +168,14 @@ interface AppContextValue {
   isTranscribing: boolean;
   transcriptionProgress: OperationProgress;
   transcriptionStatus: string;
-  startTranscription: () => Promise<void>;
+  activeGeminiRoutes: Record<string, number>;
+  startTranscription: (sourceVideoIds?: string[]) => Promise<void>;
   cancelTranscription: () => void;
 
   // audio generation
   isGeneratingAudio: boolean;
   audioGenerationProgress: OperationProgress;
-  generateSelectedAudio: () => Promise<void>;
+  generateSelectedAudio: (sourceVideoIds?: string[]) => Promise<void>;
   stopAudioGeneration: () => void;
   playSegment: (segment: SubtitleSegment) => void;
 
@@ -178,6 +190,8 @@ interface AppContextValue {
   // ui
   settingsOpen: boolean;
   setSettingsOpen: (open: boolean) => void;
+  geminiRouterOpen: boolean;
+  setGeminiRouterOpen: (open: boolean) => void;
   toasts: ToastMessage[];
   pushToast: (message: string, type?: ToastType) => void;
 }
@@ -201,29 +215,6 @@ function uid(): string {
     return crypto.randomUUID().substring(0, 8);
   }
   return Math.random().toString(36).substring(2, 10);
-}
-
-function isVideoFile(file: File): boolean {
-  return file.type.startsWith("video/") || /\.(mp4|m4v|mov|webm|avi|mkv)$/i.test(file.name);
-}
-
-async function prepareVideo(file: File): Promise<{ file: File; url: string; duration: number }> {
-  if (!isVideoFile(file)) throw new Error("Invalid video file");
-  const url = URL.createObjectURL(file);
-  try {
-    const duration = await new Promise<number>((resolve, reject) => {
-      const video = document.createElement("video");
-      video.preload = "metadata";
-      video.onloadedmetadata = () => resolve(video.duration);
-      video.onerror = () => reject(new Error("Invalid video"));
-      video.src = url;
-    });
-    if (!Number.isFinite(duration) || duration <= 0) throw new Error("Invalid duration");
-    return { file, url, duration };
-  } catch (error) {
-    URL.revokeObjectURL(url);
-    throw error;
-  }
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
@@ -276,6 +267,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [isVocalReductionEnabled, setIsVocalReductionEnabled] = useState(false);
   const [vocalReductionVolume, setVocalReductionVolumeState] = useState(1);
   const [isSeparatingVocals, setIsSeparatingVocals] = useState(false);
+  const [separationProgress, setSeparationProgress] = useState(0);
+  const [separationStage, setSeparationStage] = useState("");
   const [vocalReductionSources, setVocalReductionSources] = useState<Record<string, string>>({});
   const separationController = useRef<AbortController | null>(null);
   const mainSourceKey = videoAds.filter((video) => video.track === "main").map((video) => video.url).join("|");
@@ -284,6 +277,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     separationController.current = null;
     setIsSeparatingVocals(false);
     setIsVocalReductionEnabled(false);
+    setSeparationProgress(0);
+    setSeparationStage("");
     return () => { separationController.current?.abort(); };
   }, [videoUrl, mainSourceKey]);
   const [showSubtitles, setShowSubtitles] = useState(true);
@@ -298,9 +293,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [isGeneratingAudio, setIsGeneratingAudio] = useState(false);
   const [transcriptionProgress, setTranscriptionProgress] = useState<OperationProgress>({ completed: 0, total: 0 });
   const [transcriptionStatus, setTranscriptionStatus] = useState("");
+  const [activeGeminiRoutes, setActiveGeminiRoutes] = useState<Record<string, number>>({});
   const [audioGenerationProgress, setAudioGenerationProgress] = useState<OperationProgress>({ completed: 0, total: 0 });
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [geminiRouterOpen, setGeminiRouterOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const [render, setRender] = useState<RenderState>({
@@ -313,6 +310,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     downloadUrl: null,
   });
 
+  const importRevision = useRef(0);
+  useEffect(() => () => { importRevision.current++; transcribeController.current?.abort(); }, []);
   const transcribeController = useRef<AbortController | null>(null);
   const stopFlag = useRef(false);
   const generationActiveRef = useRef(false);
@@ -468,6 +467,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }));
   }, []);
 
+  const deleteSegments = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    ids.forEach((id) => {
+      const audio = audioCache.current[id];
+      if (audio) {
+        audio.pause();
+        audio.src = "";
+        delete audioCache.current[id];
+      }
+    });
+    setSegmentsState((previous) => {
+      pushHistory(previous);
+      return previous.filter((segment) => !idSet.has(segment.id));
+    });
+    setSelectionState((previous) => previous.filter(
+      (item) => !idSet.has(item.replace(/^(text|audio)-/, "")),
+    ));
+    pushToast(`Deleted ${ids.length} subtitle${ids.length === 1 ? "" : "s"}.`, "success");
+  }, [pushHistory, pushToast]);
+
   const setAllVoices = useCallback((gender: VoiceProfileId) => {
     Object.values(audioCache.current).forEach((audio) => audio.pause());
     audioCache.current = {};
@@ -549,6 +569,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const loadVideo = useCallback(
     (file: File) => {
+      importRevision.current++;
+      transcribeController.current?.abort();
+      stopFlag.current = true;
+      setHistory([]);
       setVideoFile(file);
       setVideoUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
@@ -564,12 +588,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const loadVideos = useCallback(async (files: File[]) => {
     if (files.length === 0) return;
-    if (files.length === 1) {
-      loadVideo(files[0]);
-      return;
-    }
-
-    const results = await Promise.allSettled(files.map(prepareVideo));
+    const episodeFiles = files.slice(0, MAX_EPISODES);
+    const skippedCount = files.length - episodeFiles.length;
+    const revision = ++importRevision.current;
+    const results = await settleInBatches(episodeFiles, prepareVideo, MEDIA_IMPORT_CONCURRENCY, () => revision === importRevision.current);
+    if (revision !== importRevision.current) { releaseImportedVideos(results); return; }
     const main = results[0];
     if (main.status === "rejected") {
       for (const result of results.slice(1)) {
@@ -579,6 +602,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    transcribeController.current?.abort();
+    stopFlag.current = true;
+    setHistory([]);
     setVideoFile(main.value.file);
     setVideoUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
@@ -605,29 +631,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     const failedCount = results.length - 1 - additionalVideos.length;
     if (failedCount > 0) pushToast(`${failedCount} video${failedCount === 1 ? "" : "s"} could not be loaded.`, "warning");
+    if (skippedCount > 0) pushToast(`Loaded the first ${MAX_EPISODES} episodes. ${skippedCount} additional file${skippedCount === 1 ? " was" : "s were"} skipped.`, "warning");
     pushToast(`Loaded ${1 + additionalVideos.length} video${additionalVideos.length === 0 ? "" : "s"}.`, "success");
-  }, [loadVideo, pushToast]);
+  }, [pushToast]);
 
   const loadVideoAd = useCallback(async (file: File, start = 0) => {
-    if (!isVideoFile(file)) {
-      pushToast("Choose a valid video file for the ad track.", "error");
-      return;
-    }
-    const url = URL.createObjectURL(file);
+    const revision = importRevision.current;
+    let url: string | undefined;
     try {
-      const duration = await new Promise<number>((resolve, reject) => {
-        const video = document.createElement("video");
-        video.preload = "metadata";
-        video.onloadedmetadata = () => resolve(video.duration);
-        video.onerror = () => reject(new Error("Invalid video"));
-        video.src = url;
-      });
-      if (!Number.isFinite(duration) || duration <= 0) throw new Error("Invalid duration");
+      const prepared = await prepareVideo(file);
+      url = prepared.url;
+      const duration = prepared.duration;
+      if (revision !== importRevision.current) { URL.revokeObjectURL(url); return; }
       const safeStart = timelineTimeToSourceTime(start, videoAds, videoDuration);
       setVideoAds((prev) => [...prev, {
         id: uid(),
         file,
-        url,
+        url: prepared.url,
         name: file.name,
         track: "ad",
         start: safeStart,
@@ -635,14 +655,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
         sourceDuration: duration,
       }]);
     } catch {
-      URL.revokeObjectURL(url);
+      if (url) URL.revokeObjectURL(url);
       pushToast("Could not read this video ad. Choose another video file.", "error");
     }
   }, [pushToast, videoAds, videoDuration]);
 
   const loadVideoAds = useCallback(async (files: File[], start = 0) => {
     if (files.length === 0) return;
-    const results = await Promise.allSettled(files.map(prepareVideo));
+    const revision = importRevision.current;
+    const results = await settleInBatches(files, prepareVideo, 3, () => revision === importRevision.current);
+    if (revision !== importRevision.current) { releaseImportedVideos(results); return; }
     const videos = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
     if (videos.length > 0) {
       const safeStart = timelineTimeToSourceTime(start, videoAds, videoDuration);
@@ -669,6 +691,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const removeVideoAd = useCallback((id: string) => {
+    transcribeController.current?.abort();
     setVideoAds((prev) => prev.filter((ad) => ad.id !== id));
     setSegmentsState((prev) => prev.filter((segment) => segment.sourceVideoId !== id));
     setSelectionState((prev) => prev.filter((item) => !segments.some(
@@ -739,15 +762,42 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const controller = new AbortController();
     separationController.current = controller;
     setIsSeparatingVocals(true);
+    setSeparationProgress(0);
+    setSeparationStage("loading");
     const prepared = { ...vocalReductionSources };
+
+    // Stage weights (loading 10%, extracting 5%, separating 80%, muxing 5%)
+    const STAGE_BASE: Record<string, number> = {
+      loading: 0,
+      extracting: 0.10,
+      separating: 0.15,
+      muxing: 0.95,
+    };
+    const STAGE_RANGE: Record<string, number> = {
+      loading: 0.10,
+      extracting: 0.05,
+      separating: 0.80,
+      muxing: 0.05,
+    };
+
+    const handleProgress = (stage: string, pct: number) => {
+      const base = STAGE_BASE[stage] ?? 0;
+      const range = STAGE_RANGE[stage] ?? 0;
+      setSeparationProgress(Math.min(1, base + range * pct));
+      setSeparationStage(stage);
+    };
+
     try {
       const sources = [{ file: videoFile, url: videoUrl }, ...videoAds.filter((video) => video.track === "main")];
       for (const source of sources) {
-        if (!prepared[source.url]) prepared[source.url] = await separateVideoVocals(source.file, controller.signal);
+        if (!prepared[source.url]) {
+          prepared[source.url] = await separateVideoVocals(source.file, controller.signal, handleProgress);
+        }
       }
       if (controller.signal.aborted) return;
       setVocalReductionSources(prepared);
       setIsVocalReductionEnabled(true);
+      setSeparationProgress(1);
       pushToast("Instrumental tracks are ready. Vocal removal is enabled.", "success");
     } catch (error) {
       if (!controller.signal.aborted) pushToast(error instanceof Error ? error.message : "Vocal separation failed.", "error");
@@ -755,6 +805,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (separationController.current === controller) {
         separationController.current = null;
         setIsSeparatingVocals(false);
+        setSeparationProgress(0);
+        setSeparationStage("");
       }
     }
   }, [videoFile, videoUrl, videoAds, vocalReductionSources, isVocalReductionEnabled, pushToast]);
@@ -777,6 +829,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const clearBlurBoxes = useCallback(() => setBlurBoxes([]), []);
 
   const clearAll = useCallback(() => {
+    importRevision.current++;
+    transcribeController.current?.abort();
+    stopFlag.current = true;
     overlayRequests.current.logo++;
     overlayRequests.current.banner++;
     setOverlays({ logo: null, banner: null });
@@ -872,7 +927,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [segments, videoAds, videoDuration, videoFile, pushToast]);
 
   // -------------------------------------------------------------- transcribe
-  const startTranscription = useCallback(async () => {
+  const startTranscription = useCallback(async (sourceVideoIds?: string[]) => {
     if (transcribeController.current) return;
     if (!videoFile) {
       pushToast("Please upload a video first.", "error");
@@ -891,44 +946,91 @@ export function AppProvider({ children }: { children: ReactNode }) {
     let subtitleCount = 0;
 
     try {
-      const mainVideos = [
-        { id: undefined, file: videoFile, duration: videoDuration },
+      const allMainVideos = [
+        { id: undefined, sourceKey: "primary", file: videoFile, duration: videoDuration },
         ...videoAds
           .filter((video) => video.track === "main")
-          .map((video) => ({ id: video.id, file: video.file, duration: video.sourceDuration })),
+          .map((video) => ({ id: video.id, sourceKey: video.id, file: video.file, duration: video.sourceDuration })),
       ];
+      const requestedSources = sourceVideoIds?.length ? new Set(sourceVideoIds) : null;
+      const mainVideos = requestedSources
+        ? allMainVideos.filter((video) => requestedSources.has(video.sourceKey))
+        : allMainVideos;
+      if (mainVideos.length === 0) {
+        pushToast("The selected main video is no longer available.", "warning");
+        return;
+      }
+      pushHistory(segments);
       setTranscriptionProgress({ completed: 0, total: mainVideos.length });
+      const transcriptionConcurrency = getTranscriptionConcurrency(settings.apiKeys.length, mainVideos.length);
+      setTranscriptionStatus(`Routing ${mainVideos.length} episode${mainVideos.length === 1 ? "" : "s"} through ${transcriptionConcurrency} Gemini worker${transcriptionConcurrency === 1 ? "" : "s"}.`);
       pushToast(`Transcribing ${mainVideos.length} main video${mainVideos.length === 1 ? "" : "s"}...`, "info");
 
-      for (const [index, video] of mainVideos.entries()) {
-        if (controller.signal.aborted) throw new TranscriptionCancelled();
-        setTranscriptionStatus(`Transcribing video ${index + 1} of ${mainVideos.length}: ${video.file.name}`);
-        const videoSegments = await transcribeVideo({
-          videoFile: video.file,
-          apiKeys: settings.apiKeys,
-          model: settings.model,
-          videoDuration: video.duration,
-          signal: controller.signal,
-          onKeyAttempt: (keyAttempt, keyTotal, reason) => {
-            setTranscriptionStatus(
-              `${reason ? `${reason} ` : ""}Transcribing video ${index + 1} of ${mainVideos.length}: ${video.file.name} · API key ${keyAttempt}/${keyTotal}`,
-            );
-          },
-        });
-        if (controller.signal.aborted) throw new TranscriptionCancelled();
-        const result = videoSegments.map((segment) => ({ ...segment, sourceVideoId: video.id }));
-        if (index === 0) pushHistory(segments);
-        setSegmentsState((previous) => index === 0 ? result : [...previous, ...result]);
-        const resultSelection = result.flatMap((segment) => [`text-${segment.id}`, `audio-${segment.id}`]);
-        setSelectionState((previous) => index === 0 ? resultSelection : [...previous, ...resultSelection]);
-        completedVideos++;
-        subtitleCount += result.length;
-        setTranscriptionProgress({ completed: index + 1, total: mainVideos.length });
-        pushToast(`${video.file.name}: ${result.length} subtitle${result.length === 1 ? "" : "s"} displayed in the table and timeline.`, "success");
-      }
-      const message = `Transcription complete for ${mainVideos.length} main video${mainVideos.length === 1 ? "" : "s"}. ${subtitleCount} subtitle${subtitleCount === 1 ? "" : "s"} displayed in the timeline.`;
+      let processedVideos = 0;
+      const sourceOrder = new Map(allMainVideos.map((video, index) => [video.sourceKey, index]));
+      const outcomes = await settleInBatches(Array.from(mainVideos.entries()), async ([index, video]) => {
+        try {
+          if (controller.signal.aborted) throw new TranscriptionCancelled();
+          setTranscriptionStatus(`Preparing audio ${index + 1} of ${mainVideos.length}: ${video.file.name}`);
+          const transcriptionFile = await prepareTranscriptionAudio(video.file, controller.signal);
+          if (controller.signal.aborted) throw new TranscriptionCancelled();
+          setTranscriptionStatus(`Uploading compact audio ${index + 1} of ${mainVideos.length}: ${video.file.name}`);
+          const videoSegments = await transcribeVideo({
+            videoFile: transcriptionFile,
+            apiKeys: settings.apiKeys,
+            model: settings.model,
+            videoDuration: video.duration,
+            signal: controller.signal,
+            apiKeyOffset: index,
+            onKeyAttempt: (keyAttempt, keyTotal, reason, keyIndex) => {
+              setActiveGeminiRoutes((previous) => {
+                const next = { ...previous };
+                if (keyIndex === undefined) delete next[video.sourceKey];
+                else next[video.sourceKey] = keyIndex;
+                return next;
+              });
+              setTranscriptionStatus(
+                `${reason ? `${reason} ` : ""}Transcribing video ${index + 1} of ${mainVideos.length}: ${video.file.name} · API key ${keyAttempt}/${keyTotal}`,
+              );
+            },
+          });
+          if (controller.signal.aborted) throw new TranscriptionCancelled();
+          const result = videoSegments.map((segment) => ({ ...segment, sourceVideoId: video.id }));
+          setSegmentsState((previous) => [
+            ...previous.filter((segment) => (segment.sourceVideoId ?? "primary") !== video.sourceKey),
+            ...result,
+          ].sort((a, b) => (sourceOrder.get(a.sourceVideoId ?? "primary") ?? 0) - (sourceOrder.get(b.sourceVideoId ?? "primary") ?? 0)
+            || parseTimeToSeconds(a.textStart) - parseTimeToSeconds(b.textStart)));
+          const resultSelection = result.flatMap((segment) => [`text-${segment.id}`, `audio-${segment.id}`]);
+          setSelectionState((previous) => {
+            const previousSourceIds = new Set(segments
+              .filter((segment) => (segment.sourceVideoId ?? "primary") === video.sourceKey)
+              .map((segment) => segment.id));
+            return [
+              ...previous.filter((item) => !previousSourceIds.has(item.replace(/^(text|audio)-/, ""))),
+              ...resultSelection,
+            ];
+          });
+          completedVideos++;
+          subtitleCount += result.length;
+
+          pushToast(`${video.file.name}: ${result.length} subtitle${result.length === 1 ? "" : "s"} displayed in the table and timeline.`, "success");
+        } finally {
+          setActiveGeminiRoutes((previous) => {
+            const next = { ...previous };
+            delete next[video.sourceKey];
+            return next;
+          });
+          processedVideos++;
+          if (!controller.signal.aborted) setTranscriptionProgress({ completed: processedVideos, total: mainVideos.length });
+        }
+      }, transcriptionConcurrency, () => !controller.signal.aborted);
+      if (controller.signal.aborted) throw new TranscriptionCancelled();
+      const failures = outcomes.flatMap((outcome, index) => outcome.status === "rejected"
+        ? [`${mainVideos[index].file.name}: ${outcome.reason instanceof Error ? outcome.reason.message : "Transcription failed"}`] : []);
+      const message = `Transcribed ${completedVideos} of ${mainVideos.length} videos. ${subtitleCount} subtitles. ${failures.length ? `${failures.length} failed. Select the failed clips to retry. ${failures[0]}` : ""}`;
       setTranscriptionStatus(message);
-      pushToast(message, "success");
+      pushToast(message, failures.length ? "warning" : "success");
     } catch (error) {
       controller.abort();
       const retainedResults = completedVideos > 0
@@ -945,6 +1047,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     } finally {
       setIsTranscribing(false);
+      setActiveGeminiRoutes({});
       setTranscriptionProgress({ completed: 0, total: 0 });
       transcribeController.current = null;
     }
@@ -1001,15 +1104,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return copy;
   }, [videoAds]);
 
-  const generateSelectedAudio = useCallback(async () => {
+  const generateSelectedAudio = useCallback(async (sourceVideoIds?: string[]) => {
     if (generationActiveRef.current) return;
+    const requestedSources = sourceVideoIds?.length ? new Set(sourceVideoIds) : null;
     const selectedIds = new Set(selection.map((item) => item.replace(/^(text|audio)-/, "")));
     const selectedByUser = segments
       .map((segment, index) => ({ segment, index }))
       .filter(({ segment }) => selectedIds.has(segment.id));
-    const selected = selectedByUser.length > 0
-      ? selectedByUser
-      : segments.map((segment, index) => ({ segment, index }));
+    const selected = requestedSources
+      ? segments
+          .map((segment, index) => ({ segment, index }))
+          .filter(({ segment }) => requestedSources.has(segment.sourceVideoId ?? "primary"))
+      : selectedByUser.length > 0
+        ? selectedByUser
+        : segments.map((segment, index) => ({ segment, index }));
 
     if (selected.length === 0) {
       pushToast("Transcribe or import subtitles before generating audio.", "warning");
@@ -1021,9 +1129,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setAudioGenerationProgress({ completed: 0, total: selected.length });
     stopFlag.current = false;
 
-    const concurrency = Math.min(4, selected.length);
-    let fatal = false;
-    let fatalError = "";
+    const concurrency = Math.min(VOICE_CONCURRENCY, selected.length);
+    let failureCount = 0;
+    let firstError = "";
     let nextIndex = 0;
 
     const selectedIdSet = new Set(selected.map(({ segment }) => segment.id));
@@ -1045,7 +1153,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setSegmentsState((prev) =>
             prev.map((item) => (item.id === segment.id ? { ...item, audioStatus: "idle" } : item)),
           );
-          return { success: false, fatal: true, error: response.error || "Audio generation failed." };
+          return { success: false, failed: true, error: response.error || "Audio generation failed." };
         }
 
         const url = `${response.url}&t=${Date.now()}`;
@@ -1058,8 +1166,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
 
         setSegmentsState((prev) =>
-          prev.map((item, i) =>
-            item.id === segment.id
+          prev.map((item) =>
+            item.id === segment.id && item.text === segment.text && item.gender === segment.gender
               ? {
                   ...item,
                   audioStatus: "ready",
@@ -1071,33 +1179,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
               : item,
           ),
         );
-        return { success: true, fatal: false };
+        return { success: true, failed: false };
       } catch (error) {
         setSegmentsState((prev) =>
           prev.map((item) => (item.id === segment.id ? { ...item, audioStatus: "idle" } : item)),
         );
         return {
           success: false,
-          fatal: true,
+          failed: true,
           error: error instanceof Error ? error.message : "Audio generation failed.",
         };
       }
     };
 
     const runQueue = async () => {
-      while (!stopFlag.current && !fatal && nextIndex < selected.length) {
+      while (!stopFlag.current && nextIndex < selected.length) {
         const entry = selected[nextIndex++];
         const result = await worker(entry);
         setAudioGenerationProgress((prev) => ({ ...prev, completed: prev.completed + 1 }));
-        if (result.fatal) {
-          fatalError = result.error || "Audio generation failed.";
-          fatal = true;
+        if (result.failed) {
+          failureCount++;
+          firstError ||= result.error || "Audio generation failed.";
         }
       }
     };
 
     await Promise.all(Array.from({ length: concurrency }, () => runQueue()));
-    if (fatal) pushToast(fatalError, "error");
+    if (failureCount) pushToast(`${failureCount} speech clips failed; completed clips are preserved. ${firstError}`, "error");
 
     setSegmentsState((prev) => retimeSegments(prev.map((item) =>
       selectedIdSet.has(item.id) && item.audioStatus === "generating"
@@ -1166,6 +1274,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const startRender = useCallback(async () => {
     if (!videoFile) return;
     if (isSeparatingVocals) { pushToast("Wait for vocal removal to finish before exporting.", "info"); return; }
+
+    if (videoAds.length > MAX_ADDITIONAL_CLIPS) {
+      pushToast(`Export supports up to ${MAX_ADDITIONAL_CLIPS} additional clips. Remove clips before exporting.`, "warning");
+      return;
+    }
 
     setRender((prev) => ({ ...prev, isRendering: true, progress: 0, error: null }));
 
@@ -1307,6 +1420,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setVocalReductionVolume,
     toggleVocalReduction,
     isSeparatingVocals,
+    separationProgress,
+    separationStage,
     vocalReductionSources,
     showSubtitles,
     toggleShowSubtitles,
@@ -1319,6 +1434,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     history,
     restoreSnapshot,
     updateSegment,
+    deleteSegments,
     setAllVoices,
     importSrt,
     exportSrt,
@@ -1327,6 +1443,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     isTranscribing,
     transcriptionProgress,
     transcriptionStatus,
+    activeGeminiRoutes,
     startTranscription,
     cancelTranscription,
     isGeneratingAudio,
@@ -1342,6 +1459,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     revealExportFolder,
     settingsOpen,
     setSettingsOpen,
+    geminiRouterOpen,
+    setGeminiRouterOpen,
     toasts,
     pushToast,
   };

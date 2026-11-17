@@ -93,10 +93,11 @@ const MODEL_FALLBACKS = [
   "gemini-3.5-flash-lite",
   "gemini-3.8-flash",
   "gemini-flash-latest",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash",
+  "gemini-3.1-flash-lite",
   "gemini-2.5-flash-lite",
   "gemini-2.5-pro",
-  "gemini-2.0-flash",
-  "gemini-1.5-flash",
 ];
 
 const MAX_TRANSIENT_RETRIES = 2;
@@ -110,6 +111,15 @@ function randomizeApiKeys(apiKeys: string[]): string[] {
   for (let index = keys.length - 1; index > 0; index--) {
     const swapIndex = Math.floor(Math.random() * (index + 1));
     [keys[index], keys[swapIndex]] = [keys[swapIndex], keys[index]];
+  }
+  return keys;
+}
+
+function distributeApiKeys(apiKeys: string[], offset: number): string[] {
+  const keys = [...new Set(apiKeys.map((key) => key.trim()).filter(Boolean))];
+  if (keys.length > 1) {
+    const start = Math.abs(Math.trunc(offset)) % keys.length;
+    keys.push(...keys.splice(0, start));
   }
   return keys;
 }
@@ -171,11 +181,9 @@ async function uploadFile(file: File, key: string, signal: AbortSignal): Promise
 async function waitForProcessing(name: string, key: string, signal: AbortSignal): Promise<void> {
   for (;;) {
     if (signal.aborted) throw new TranscriptionCancelled();
-    await new Promise((resolve) => setTimeout(resolve, 3000));
-
     const response = await fetch(`${API_ROOT}/${name}?key=${key}`, { signal });
     if (!response.ok) {
-      throw new TranscriptionError(await apiErrorMessage(response, "Checking uploaded video status"), false, response.status);
+      throw new TranscriptionError(await apiErrorMessage(response, "Checking uploaded video status"), response.status === 429, response.status);
     }
 
     const state = ((await response.json()) as { state?: string }).state;
@@ -184,6 +192,7 @@ async function waitForProcessing(name: string, key: string, signal: AbortSignal)
     if (state !== "PROCESSING") {
       throw new TranscriptionError(`Gemini returned an unexpected video processing state: ${state ?? "missing"}.`);
     }
+    await waitBeforeRetry(1500, signal);
   }
 }
 
@@ -311,7 +320,9 @@ export interface TranscribeOptions {
   model: string;
   videoDuration: number;
   signal: AbortSignal;
-  onKeyAttempt?: (attempt: number, total: number, reason?: string) => void;
+  /** Distribute concurrent video jobs across configured API keys. */
+  apiKeyOffset?: number;
+  onKeyAttempt?: (attempt: number, total: number, reason?: string, keyIndex?: number) => void;
 }
 
 export interface VocalAnalysis {
@@ -394,8 +405,10 @@ export async function analyzeVideoVocals(options: AnalyzeVocalsOptions): Promise
 }
 
 export async function transcribeVideo(options: TranscribeOptions): Promise<SubtitleSegment[]> {
-  const { videoFile, apiKeys, model, videoDuration, signal, onKeyAttempt } = options;
-  const randomizedKeys = randomizeApiKeys(apiKeys);
+  const { videoFile, apiKeys, model, videoDuration, signal, onKeyAttempt, apiKeyOffset } = options;
+  const randomizedKeys = apiKeyOffset === undefined
+    ? randomizeApiKeys(apiKeys)
+    : distributeApiKeys(apiKeys, apiKeyOffset);
   if (randomizedKeys.length === 0) {
     throw new TranscriptionError("Add a Gemini API key in Settings before transcribing.");
   }
@@ -404,11 +417,14 @@ export async function transcribeVideo(options: TranscribeOptions): Promise<Subti
   let switchReason: string | undefined;
   let busyKeyCount = 0;
   let rateLimitedKeyCount = 0;
+  const retryKeys: string[] = [];
+  const attempts = [...randomizedKeys];
 
-  for (let index = 0; index < randomizedKeys.length; index++) {
+  for (let index = 0; index < attempts.length; index++) {
     if (signal.aborted) throw new TranscriptionCancelled();
-    const key = randomizedKeys[index];
-    onKeyAttempt?.(index + 1, randomizedKeys.length, switchReason);
+    const key = attempts[index];
+    const keyIndex = apiKeys.findIndex((candidate) => candidate.trim() === key);
+    onKeyAttempt?.(index + 1, attempts.length, switchReason, keyIndex >= 0 ? keyIndex : undefined);
 
     try {
       const { uri, name } = await uploadFile(videoFile, key, signal);
@@ -429,10 +445,22 @@ export async function transcribeVideo(options: TranscribeOptions): Promise<Subti
       } else {
         switchReason = "API key failed; switching to another API key.";
       }
+      // Try every other key first, then give temporary failures one more round.
+      // Keep this bounded so persistent quota failures cannot loop forever.
+      if (index < randomizedKeys.length && error instanceof TranscriptionError &&
+          (error.rateLimited || isTransientServerError(error))) {
+        retryKeys.push(key);
+      }
+      if (index === randomizedKeys.length - 1 && retryKeys.length > 0) {
+        switchReason = "Retrying temporarily unavailable API keys after a short pause.";
+        onKeyAttempt?.(index + 1, attempts.length + retryKeys.length, switchReason);
+        await waitBeforeRetry(1000, signal);
+        attempts.push(...retryKeys);
+      }
     }
   }
 
-  if (busyKeyCount + rateLimitedKeyCount === randomizedKeys.length) {
+  if (busyKeyCount + rateLimitedKeyCount === attempts.length) {
     throw new TranscriptionError(
       "All configured Gemini API keys are temporarily unavailable due to high demand or rate limits. Please wait a minute and try again.",
       rateLimitedKeyCount > 0,

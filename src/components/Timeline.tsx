@@ -42,6 +42,7 @@ export default function Timeline() {
   const [zoom, setZoom] = useState(100);
   const [heights, setHeights] = useState({ v1: 44, v2: 44, t1: 44, a1: 44, a2: 44 });
   const [playhead, setPlayhead] = useState(0);
+  const [selectedMainVideoIds, setSelectedMainVideoIds] = useState<string[]>([]);
   const tracksRef = useRef<HTMLDivElement>(null);
   const videoAdInputRef = useRef<HTMLInputElement>(null);
   const historyRef = useRef<SubtitleSegment[][]>([]);
@@ -63,6 +64,17 @@ export default function Timeline() {
     () => segments.filter((segment) => selection.includes(`text-${segment.id}`) || selection.includes(`audio-${segment.id}`)),
     [segments, selection],
   );
+
+  const toggleMainVideoSelection = useCallback((sourceId: string) => {
+    setSelectedMainVideoIds((previous) => previous.includes(sourceId)
+      ? previous.filter((id) => id !== sourceId)
+      : [...previous, sourceId]);
+  }, []);
+
+  useEffect(() => {
+    const available = new Set(["primary", ...videoAds.filter((video) => video.track === "main").map((video) => video.id)]);
+    setSelectedMainVideoIds((previous) => previous.filter((id) => available.has(id)));
+  }, [videoAds, videoUrl]);
 
   const placedVideoAds = useMemo(() => placeVideoAds(videoAds, videoDuration), [videoAds, videoDuration]);
   const placedMainVideos = useMemo(
@@ -381,37 +393,37 @@ export default function Timeline() {
           </button>
           <button
             type="button"
-            onClick={() => (isTranscribing ? cancelTranscription() : void startTranscription())}
+            onClick={() => (isTranscribing ? cancelTranscription() : void startTranscription(selectedMainVideoIds))}
             disabled={!isTranscribing && !videoUrl}
             className={`timeline-action timeline-action-transcribe ${isTranscribing ? "timeline-action-running" : ""}`}
             data-busy={isTranscribing}
             aria-busy={isTranscribing}
-            aria-label={isTranscribing ? "Stop transcription" : "Transcribe video"}
-            title={isTranscribing ? "Transcribing… Click to stop" : "Transcribe video"}
+            aria-label={isTranscribing ? "Stop transcription" : selectedMainVideoIds.length > 0 ? "Transcribe selected main videos" : "Transcribe all main videos"}
+            title={isTranscribing ? "Transcribing… Click to stop" : selectedMainVideoIds.length > 0 ? "Transcribe selected main video clips" : "Transcribe all main video clips"}
           >
             {isTranscribing ? (
               <span className="timeline-loading-indicator" aria-hidden="true"><Loader2 size={16} className="timeline-loader-icon" /></span>
             ) : <Sparkles size={15} />}
             <span aria-live="polite">{isTranscribing
               ? `Transcribing ${Math.min(transcriptionProgress.completed + 1, transcriptionProgress.total)}/${transcriptionProgress.total} · Stop`
-              : "Transcribe"}</span>
+              : selectedMainVideoIds.length > 0 ? `Transcribe (${selectedMainVideoIds.length})` : "Transcribe All"}</span>
           </button>
           <button
             type="button"
-            onClick={() => (isGeneratingAudio ? stopAudioGeneration() : void generateSelectedAudio())}
+            onClick={() => (isGeneratingAudio ? stopAudioGeneration() : void generateSelectedAudio(selectedMainVideoIds))}
             disabled={!isGeneratingAudio && segments.length === 0}
             className={`timeline-action timeline-action-generate ${isGeneratingAudio ? "timeline-action-running" : ""}`}
             data-busy={isGeneratingAudio}
             aria-busy={isGeneratingAudio}
-            aria-label={isGeneratingAudio ? "Stop audio generation" : selectedSegments.length > 0 ? "Generate selected audio" : "Generate all audio"}
-            title={isGeneratingAudio ? "Generating audio… Click to stop" : selectedSegments.length > 0 ? "Generate selected audio" : "Generate all audio"}
+            aria-label={isGeneratingAudio ? "Stop audio generation" : selectedMainVideoIds.length > 0 ? "Generate audio for selected main videos" : selectedSegments.length > 0 ? "Generate selected audio" : "Generate all audio"}
+            title={isGeneratingAudio ? "Generating audio… Click to stop" : selectedMainVideoIds.length > 0 ? "Generate audio again for the selected main video clips" : selectedSegments.length > 0 ? "Generate selected audio" : "Generate all audio"}
           >
             {isGeneratingAudio ? (
               <span className="timeline-loading-indicator" aria-hidden="true"><Loader2 size={16} className="timeline-loader-icon" /></span>
             ) : <Play size={15} />}
             <span aria-live="polite">{isGeneratingAudio
               ? `Generating ${audioGenerationProgress.completed}/${audioGenerationProgress.total}`
-              : selectedSegments.length > 0 ? "Generate Audio" : "Generate All Audio"}</span>
+              : selectedMainVideoIds.length > 0 ? `Generate Audio (${selectedMainVideoIds.length})` : selectedSegments.length > 0 ? "Generate Audio" : "Generate All Audio"}</span>
           </button>
         </div>
       </div>
@@ -455,7 +467,7 @@ export default function Timeline() {
                   {mainVideoSlices.map((slice, index) => (
                   <div
                     key={`${slice.start}-${slice.end}`}
-                    className="track-block timeline-clip timeline-clip-main"
+                    className={`track-block timeline-clip timeline-clip-main ${selectedMainVideoIds.includes("primary") ? "timeline-clip-selected" : ""}`}
                     style={{
                       left: `${(slice.start / timelineDuration) * 100}%`,
                       width: `${((slice.end - slice.start) / timelineDuration) * 100}%`,
@@ -463,6 +475,20 @@ export default function Timeline() {
                       bottom: 4,
                     }}
                     title={`Main video · ${secondsToClock(slice.start)}–${secondsToClock(slice.end)}`}
+                    role="button"
+                    aria-pressed={selectedMainVideoIds.includes("primary")}
+                    tabIndex={0}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      toggleMainVideoSelection("primary");
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        toggleMainVideoSelection("primary");
+                      }
+                    }}
                   >
                     <span className="truncate">{index === 0 ? videoFile?.name || "Main video" : "Main video"}</span>
                   </div>
@@ -470,7 +496,7 @@ export default function Timeline() {
                   {placedMainVideos.map((video) => (
                   <div
                     key={video.id}
-                    className="track-block timeline-clip timeline-clip-main timeline-clip-main-secondary"
+                    className={`track-block timeline-clip timeline-clip-main timeline-clip-main-secondary ${selectedMainVideoIds.includes(video.id) ? "timeline-clip-selected" : ""}`}
                     style={{
                       left: `${(video.timelineStart / timelineDuration) * 100}%`,
                       width: `${Math.max((video.duration / timelineDuration) * 100, 0.5)}%`,
@@ -478,6 +504,20 @@ export default function Timeline() {
                       bottom: 4,
                     }}
                     title={`${video.name} · ${secondsToClock(video.duration)}`}
+                    role="button"
+                    aria-pressed={selectedMainVideoIds.includes(video.id)}
+                    tabIndex={0}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      toggleMainVideoSelection(video.id);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        toggleMainVideoSelection(video.id);
+                      }
+                    }}
                   >
                     <Video size={11} className="shrink-0" />
                     <span className="truncate pr-6">{video.name}</span>
