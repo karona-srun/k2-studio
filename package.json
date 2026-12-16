@@ -16,7 +16,7 @@
     "electron:build": "tsc -p electron/tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p electron/tsconfig.json",
     "test": "npm run electron:build && node --test tests/*.test.cjs",
-    "dev": "concurrently -k -n NEXT,ELECTRON -c cyan,magenta \"npm:next:dev\" \"npm run electron:build && wait-on tcp:3000 && cross-env DAI_DEV=http://localhost:3000 electron .\"",
+    "dev": "concurrently -k -n NEXT,ELECTRON -c cyan,magenta \"npm:next:dev\" \"npm run electron:build && wait-on tcp:3030 && cross-env DAI_DEV=http://localhost:3030 electron .\"",
     "build": "npm run next:build && npm run electron:build",
     "start": "npm run electron:build && electron .",
     "dist": "node scripts/dist-current.cjs",

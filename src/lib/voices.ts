@@ -4,24 +4,35 @@ export { VOICE_PROFILES, getVoiceProfile } from "../../electron/voice-profiles";
 
 export const GEMINI_MODELS: GeminiModelGroup[] = [
   {
-    label: "Gemini 3.5 / 3.8",
+    label: "Current Gemini models",
     options: [
-      { value: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite (Recommended & Fast)" },
-      { value: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
-      { value: "gemini-flash-latest", label: "Gemini Flash Latest" },
-    ],
-  },
-  {
-    label: "Gemini 3.1 / 3.6",
-    options: [
+      { value: "gemini-3.8-flash", label: "Gemini 3.8 Flash (Recommended)" },
+      { value: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite (Fast & economical)" },
+      { value: "gemini-3.7-flash", label: "Gemini 3.7 Flash" },
       { value: "gemini-3.6-flash", label: "Gemini 3.6 Flash" },
       { value: "gemini-3.5-flash", label: "Gemini 3.5 Flash" },
-      { value: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash Lite" },
     ],
   },
   {
-    label: "Gemini 2.5",
+    label: "Automatic aliases",
     options: [
+      { value: "gemini-flash-latest", label: "Gemini Flash Latest (Auto-updates)" },
+      { value: "gemini-flash-lite-latest", label: "Gemini Flash-Lite Latest (Auto-updates)" },
+      { value: "gemini-pro-latest", label: "Gemini Pro Latest (Auto-updates)" },
+    ],
+  },
+  {
+    label: "Specialized & preview",
+    options: [
+      { value: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro Preview" },
+      { value: "gemini-3-flash-preview", label: "Gemini 3 Flash Preview" },
+      { value: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash-Lite" },
+    ],
+  },
+  {
+    label: "Legacy Gemini 2.5",
+    options: [
+      { value: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
       { value: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite" },
       { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
     ],

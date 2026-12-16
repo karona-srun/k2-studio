@@ -47,9 +47,10 @@ export default function SettingsModal() {
   if (!settingsOpen) return null;
 
   const commitApiKey = () => {
-    const key = apiKeyInput.trim();
-    if (key && !settings.apiKeys.includes(key)) {
-      addApiKey(key);
+    const keys = [...new Set(apiKeyInput.split(/[\s,;]+/).map((key) => key.trim()).filter(Boolean))];
+    const newKeys = keys.filter((key) => !settings.apiKeys.includes(key));
+    if (newKeys.length > 0) {
+      newKeys.forEach(addApiKey);
       setApiKeyInput("");
     }
   };
@@ -121,7 +122,7 @@ export default function SettingsModal() {
                       </optgroup>
                     ))}
                   </select>
-                  <p className="settings-help">This model handles transcription and translation.</p>
+                  <p className="settings-help">This model handles transcription and translation. Automatic aliases follow Google&apos;s latest compatible release.</p>
                 </div>
               </section>
             )}
@@ -137,14 +138,30 @@ export default function SettingsModal() {
                 </div>
 
                 <div className="settings-field">
-                  <label htmlFor="api-key" className="settings-label">Add an API key</label>
+                  <label htmlFor="api-key" className="settings-label">Add API keys</label>
                   <div className="settings-api-entry">
                     <div className="settings-input-with-icon">
                       <ShieldCheck size={15} />
-                      <input id="api-key" type="password" autoComplete="off" value={apiKeyInput} onChange={(event) => setApiKeyInput(event.target.value)} onKeyDown={(event) => event.key === "Enter" && commitApiKey()} placeholder="Paste your Gemini API key" className="studio-input font-mono" />
+                      <input
+                        id="api-key"
+                        type="password"
+                        autoComplete="off"
+                        value={apiKeyInput}
+                        onChange={(event) => setApiKeyInput(event.target.value)}
+                        onPaste={(event) => {
+                          const pastedKeys = event.clipboardData.getData("text").split(/[\s,;]+/).filter(Boolean);
+                          if (pastedKeys.length <= 1) return;
+                          event.preventDefault();
+                          setApiKeyInput((current) => [current, ...pastedKeys].filter(Boolean).join(", "));
+                        }}
+                        onKeyDown={(event) => event.key === "Enter" && commitApiKey()}
+                        placeholder="Paste one or more keys, separated by commas"
+                        className="studio-input font-mono"
+                      />
                     </div>
-                    <button onClick={commitApiKey} disabled={!apiKeyInput.trim()} className="studio-button studio-button-primary disabled:opacity-50" aria-label="Add API key"><Plus size={16} /><span>Add key</span></button>
+                    <button onClick={commitApiKey} disabled={!apiKeyInput.trim()} className="studio-button studio-button-primary disabled:opacity-50" aria-label="Add API keys"><Plus size={16} /><span>Add keys</span></button>
                   </div>
+                  <p className="settings-help">Add one key, or paste several separated by commas, spaces, or new lines.</p>
                 </div>
 
                 <div className="settings-key-list custom-scrollbar">

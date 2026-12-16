@@ -3,7 +3,7 @@ import type { AppSettings, ThemeColors, ThemeMode } from "./types";
 // An empty setting lets the backend choose a native folder on its host OS.
 export const DEFAULT_TEMP_PATH = "";
 export const DEFAULT_EXPORT_PATH = "";
-export const DEFAULT_MODEL = "gemini-3.5-flash-lite";
+export const DEFAULT_MODEL = "gemini-3.8-flash";
 
 export const DEFAULT_THEME_DARK: ThemeColors = {
   bgBase: "#0f1115",
